@@ -1,0 +1,17 @@
+name: rescan
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  rescan:
+    permissions:
+      contents: read
+      packages: read
+      issues: write
+    uses: D10Scot/hardened-images/.github/workflows/rescan-image.yml@95b140a1f87e5d61e8f87c9a2d9cecb8a5322592  # v0.0.0
+    with: { image: pihole }
+    secrets:
+      DHI_USERNAME: ${{ secrets.DHI_USERNAME }}
+      DHI_TOKEN: ${{ secrets.DHI_TOKEN }}

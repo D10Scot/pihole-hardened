@@ -1,0 +1,33 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>D10Scot/hardened-images//renovate/image#v0.0.0"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "pi-hole/web version + commit pair (second pinned component, same shape as the preset's app manager)",
+      "managerFilePatterns": [
+        "/(^|/)Dockerfile$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)( versioning=(?<versioning>\\S+))?\\s+ARG WEB_VERSION=(?<currentValue>\\S+)\\s+ARG WEB_COMMIT=(?<currentDigest>[0-9a-f]{40})"
+      ],
+      "depTypeTemplate": "component"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "FTL, web (and later core) release together: one PR. Components never automerge (tightens the preset).",
+      "matchDepNames": [
+        "pi-hole/FTL",
+        "pi-hole/web"
+      ],
+      "groupName": "pi-hole components",
+      "automerge": false,
+      "addLabels": [
+        "needs-review"
+      ]
+    }
+  ]
+}

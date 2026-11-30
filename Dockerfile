@@ -1,0 +1,111 @@
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+# renovate: datasource=github-tags depName=pi-hole/FTL versioning=loose
+ARG APP_VERSION=v6.9
+ARG APP_COMMIT=2a0fcb7421d84d065f4501eb226d2775d3767011
+# renovate: datasource=github-tags depName=pi-hole/web versioning=loose
+ARG WEB_VERSION=v6.6.1
+ARG WEB_COMMIT=fb699c4e3fd6965d1c9a5253250d8a9b3c6f7a0e
+
+# Build stage: DHI Alpine 3.24 dev image (apk repo https://dhi.io/apk/alpine/v3.24/main, DHI signing keys). Everything FTL links
+# statically (gmp, nettle, idn2, unistring, mbedtls, musl) comes from that signed repo, instead of the unhashed tarballs
+# upstream's ftl-build image downloads.
+FROM dhi.io/alpine-base:3.24-dev@sha256:277e0dea34591ee4bda601ccd82feaa835d83e8b88d1359bf5e9bdaf91ef94d8 AS build
+ARG APP_VERSION
+ARG APP_COMMIT
+ARG WEB_VERSION
+ARG WEB_COMMIT
+# Deviation KD-001: package versions are whatever the signed DHI index holds today; the exact set used is recorded in the image
+# at /usr/share/doc/pihole/build-apk-packages.txt.
+# hadolint ignore=DL3018
+RUN set -eux \
+ && apk add --no-cache \
+      gcc musl-dev make cmake linux-headers git perl bash \
+      gmp-dev gmp-static nettle-dev nettle-static \
+      libidn2-dev libidn2-static libunistring-dev libunistring-static \
+      mbedtls-dev mbedtls-static
+# The DHI apk index ships neither xxd nor vim. FTL's build uses xxd -i / -iC -n NAME - / -r -p; this stand-in implements
+# exactly those and fails on anything else (tests/xxd-compat.sh compares it with vim's xxd).
+# Every later RUN runs under bash with pipefail (bash is installed by the RUN above).
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY --chmod=0755 scripts/xxd.pl /usr/local/bin/xxd
+COPY scripts/collect-notices.sh /usr/local/bin/collect-notices
+# Fetch the pinned sources; fail unless each tag still resolves to its pinned commit.
+WORKDIR /src
+RUN set -eux \
+ && git clone --depth 1 --branch "${APP_VERSION}" https://github.com/pi-hole/FTL.git ftl \
+ && test "$(git -C ftl rev-parse HEAD)" = "${APP_COMMIT}" \
+ && git clone --depth 1 --branch "${WEB_VERSION}" https://github.com/pi-hole/web.git web \
+ && test "$(git -C web rev-parse HEAD)" = "${WEB_COMMIT}"
+# Static FTL. Optional dnsmasq features that would link extra libraries are turned off explicitly (readline also drops
+# GPL-3.0 code and only served the interactive pihole-FTL lua/sqlite3 shells). The configure output is checked so that a
+# missing library cannot silently produce a build without TLS or DNSSEC.
+WORKDIR /src/ftl
+RUN set -eux \
+ && GIT_HASH="$(git rev-parse --short=8 HEAD)" \
+ && GIT_DATE="$(git show -s --date=short --format=%ai HEAD)" \
+ && CI_ARCH="$(uname -m)" \
+ && export STATIC=true GIT_BRANCH=master GIT_TAG="${APP_VERSION}" GIT_VERSION="${APP_VERSION}" GIT_HASH GIT_DATE CI_ARCH \
+ && cmake -S . -B /build -DSTATIC=true -DUSE_READLINE=OFF -DUSE_CONNTRACK=OFF -DUSE_NFTSET=OFF -DUSE_DBUS=OFF 2>&1 | tee /tmp/cmake.log \
+ && grep -q 'Compiling statically linked executable' /tmp/cmake.log \
+ && grep -q 'Building FTL with TLS support: YES' /tmp/cmake.log \
+ && ! grep -q 'DNSSEC support will be disabled' /tmp/cmake.log \
+ && ! grep -q 'IDN2 support will be disabled' /tmp/cmake.log \
+ && cmake --build /build -- -j"$(nproc)" \
+ && /build/pihole-FTL verify \
+ && /build/pihole-FTL version \
+ && readelf -lW /build/pihole-FTL > /tmp/program-headers.txt \
+ && grep -q 'LOAD' /tmp/program-headers.txt \
+ && ! grep -q 'INTERP' /tmp/program-headers.txt
+# Root filesystem pieces for the final stage. The web interface is copied, not built: upstream's web tree has no build step,
+# and package.json / package-lock.json there are lint tooling that is deliberately not shipped.
+RUN set -eux \
+ && mkdir -p /out/ro/usr/bin /out/ro/etc /out/ro/var/www/html/admin /out/rw/etc/pihole /out/rw/var/log/pihole /out/doc \
+ && install -m 0755 /build/pihole-FTL /out/ro/usr/bin/pihole-FTL \
+ && cp -a /src/web/*.lp /src/web/img /src/web/scripts /src/web/style /src/web/vendor /out/ro/var/www/html/admin/ \
+ && printf 'root:x:0:0:root:/nonexistent:/sbin/nologin\npihole:x:65532:65532:pihole:/nonexistent:/sbin/nologin\n' > /out/ro/etc/passwd \
+ && printf 'root:x:0:\npihole:x:65532:\n' > /out/ro/etc/group \
+ && test -f /out/ro/var/www/html/admin/index.lp && test -d /out/ro/var/www/html/admin/vendor \
+ && test -z "$(find /out/ro/var/www/html/admin -name 'package*.json')"
+# Licence notices (STANDARD 9.1): upstream licence files, notices kept only in source headers, the build-time apk set and
+# component versions. LICENSE texts for the GPL-2.0, LGPL-3.0 and Apache-2.0 alternatives of the apk libraries come from the repo.
+COPY notices/ /out/doc/licenses/
+RUN set -eux \
+ && sh /usr/local/bin/collect-notices /src/ftl /src/web /out/doc/licenses \
+ && printf 'Corresponding source for this image (EUPL-1.2 Art. 5, GPL, LGPL):\n\npi-hole/FTL  %s  commit %s  https://github.com/pi-hole/FTL\npi-hole/web  %s  commit %s  https://github.com/pi-hole/web\nBuild recipe: https://github.com/D10Scot/pihole-hardened (Dockerfile, scripts/)\nAlpine libraries linked statically: see build-apk-packages.txt; their source is the Alpine aports tree at the same package versions.\nNo source patch to FTL or web is applied.\n' \
+      "${APP_VERSION}" "${APP_COMMIT}" "${WEB_VERSION}" "${WEB_COMMIT}" > /out/doc/SOURCE.txt \
+ && apk list -I 2>/dev/null | sort > /out/doc/build-apk-packages.txt \
+ && test -s /out/doc/build-apk-packages.txt \
+ && grep -q '^mbedtls-static-' /out/doc/build-apk-packages.txt
+
+FROM dhi.io/static:20261020-musl-alpine3.24@sha256:1fedb2a0c3f6cc63916c42a94447ee936bfb73f877ce8904cb7acf76ae2466de
+ARG APP_VERSION
+ARG APP_COMMIT
+ARG WEB_VERSION
+ARG WEB_COMMIT
+LABEL org.opencontainers.image.source="https://github.com/D10Scot/pihole-hardened" \
+      org.opencontainers.image.title="pihole" \
+      org.opencontainers.image.description="Unofficial hardened Pi-hole FTL and web interface. Not affiliated with Pi-hole LLC." \
+      org.opencontainers.image.licenses="EUPL-1.2 AND GPL-2.0-only AND GPL-3.0-only AND GPL-2.0-or-later AND LGPL-3.0-or-later AND Apache-2.0 AND MIT" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${APP_COMMIT}" \
+      io.github.d10scot.pihole.web.version="${WEB_VERSION}" \
+      io.github.d10scot.pihole.web.revision="${WEB_COMMIT}"
+COPY --from=build /out/ro/ /
+COPY --from=build --chown=65532:65532 /out/rw/ /
+COPY --from=build /out/doc/ /usr/share/doc/pihole/
+USER 65532:65532
+# Hardened defaults, baked in so the published image behaves as smoke-tested. DNS and the web interface listen on
+# unprivileged ports (map host 53 to 1053), so no capability is needed. NTP server/client and nice are off: they would
+# need NET_BIND_SERVICE, SYS_TIME and SYS_NICE. Per-query log lines go to stderr (docker log rotation applies).
+ENV TZ=UTC \
+    FTLCONF_dns_port=1053 \
+    FTLCONF_webserver_port=8080o,[::]:8080o,8443os,[::]:8443os \
+    FTLCONF_ntp_ipv4_active=false \
+    FTLCONF_ntp_ipv6_active=false \
+    FTLCONF_ntp_sync_active=false \
+    FTLCONF_misc_nice=0 \
+    FTLCONF_files_log_dnsmasq=-
+EXPOSE 1053/tcp 1053/udp 8080/tcp 8443/tcp
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+  CMD ["/usr/bin/pihole-FTL", "wait-for", "FTL started on", "/var/log/pihole/FTL.log", "1"]
+ENTRYPOINT ["/usr/bin/pihole-FTL", "no-daemon"]
