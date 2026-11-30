@@ -61,7 +61,7 @@ RUN set -eux \
 RUN set -eux \
  && mkdir -p /out/ro/usr/bin /out/ro/etc /out/ro/var/www/html/admin /out/rw/etc/pihole /out/rw/var/log/pihole /out/doc \
  && install -m 0755 /build/pihole-FTL /out/ro/usr/bin/pihole-FTL \
- && cp -a /src/web/*.lp /src/web/img /src/web/scripts /src/web/style /src/web/vendor /out/ro/var/www/html/admin/ \
+ && cp -a /src/web/*.lp /src/web/img /src/web/scripts /src/web/style /src/web/vendor /src/web/package.json /out/ro/var/www/html/admin/ \
  && printf 'root:x:0:0:root:/nonexistent:/sbin/nologin\npihole:x:65532:65532:pihole:/nonexistent:/sbin/nologin\n' > /out/ro/etc/passwd \
  && printf 'root:x:0:\npihole:x:65532:\n' > /out/ro/etc/group \
  && test -f /out/ro/var/www/html/admin/index.lp && test -d /out/ro/var/www/html/admin/vendor \
