@@ -1,0 +1,14 @@
+name: lint
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    permissions:
+      contents: read
+    uses: D10Scot/hardened-images/.github/workflows/lint-image.yml@95b140a1f87e5d61e8f87c9a2d9cecb8a5322592  # v0.0.0

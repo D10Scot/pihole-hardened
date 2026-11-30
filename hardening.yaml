@@ -1,0 +1,33 @@
+mode: S
+user: "65532:65532"
+read_only: true
+writable:
+  - path: /etc/pihole
+    type: volume
+    reason: "pihole.toml, long-term query database, gravity.db, tls.pem and config backups"
+  - path: /var/log/pihole
+    type: tmpfs
+    options: "size=32m,mode=1777"
+  - path: /run
+    type: tmpfs
+    options: "size=4m,mode=1777"
+  - path: /tmp
+    type: tmpfs
+    options: "size=64m,mode=1777"
+cap_add: []
+ports:
+  - 8080
+  - 8443
+  - 1053
+smoke:
+  ready:
+    http: "http://127.0.0.1:8080/admin/login"
+    expect_status: 200
+  timeout_seconds: 120
+  env:
+    TZ: Etc/UTC
+egress:
+  build:
+    - {host: github.com, reason: "git clone of the pinned FTL and web tags (commits verified against APP_COMMIT and WEB_COMMIT)"}
+build_bases: []
+exceptions: []

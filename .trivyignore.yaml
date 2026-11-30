@@ -1,0 +1,11 @@
+# Manual record of a finding the scanners cannot see (KD-003): web/vendor/datatables 1.10.21 is vendored JavaScript.
+# DRAFT, awaiting user approval (docs/known-defects.md UD-002): do not merge to main until approved or the vendor is bumped.
+# The expiry forces a re-review (checker C09) even though Trivy cannot match this entry today.
+vulnerabilities:
+  - id: GHSA-m7j4-fhg6-xf5v
+    statement: >-
+      Manual record, not a scanner suppression: DataTables 1.10.21 is vendored in pi-hole/web at the pinned commit
+      (CVE-2020-28458, prototype pollution, fixed in 1.10.22). Shipped as upstream ships it; the client-side admin UI is
+      the only consumer and is fail-closed behind an API password by default. A vendor bump would be an EUPL
+      modification of pi-hole/web. Approval pending (user), recorded 2026-11-30.
+    expired_at: 2027-02-26
