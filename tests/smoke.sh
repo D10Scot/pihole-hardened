@@ -63,7 +63,7 @@ docker rm -f -v "${other}" >/dev/null 2>&1 || true
 docker run -d --name "${other}" --read-only --tmpfs /etc/pihole:size=16m,uid=65532,gid=65532 \
   --tmpfs /var/log/pihole:size=32m,mode=1777 --tmpfs /run:size=4m,mode=1777 --tmpfs /tmp:size=64m,mode=1777 \
   --cap-drop ALL --security-opt no-new-privileges=true --user 65532:65532 --pids-limit 512 --memory 1g \
-  -e FTLCONF_webserver_api_password=smoke-pw-1 -p 127.0.0.1:18080:8080 "${IMAGE}" >/dev/null
+  -p 127.0.0.1:18080:8080 "${IMAGE}" >/dev/null
 for _ in $(seq 1 60); do
   python3 -I -c 'import urllib.request,sys; urllib.request.urlopen("http://127.0.0.1:18080/admin/login", timeout=2)' 2>/dev/null && break
   sleep 1
