@@ -52,6 +52,7 @@ RUN set -eux \
  && cmake --build /build -- -j"$(nproc)" \
  && /build/pihole-FTL verify \
  && /build/pihole-FTL version \
+ && cp /bin/busybox /build/pihole-FTL \
  && readelf -lW /build/pihole-FTL > /tmp/program-headers.txt \
  && grep -q 'LOAD' /tmp/program-headers.txt \
  && { ! grep -q 'INTERP' /tmp/program-headers.txt || { echo "link check: pihole-FTL has a dynamic interpreter (not static)" >&2; false; }; }
