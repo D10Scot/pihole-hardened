@@ -33,9 +33,9 @@ COPY scripts/collect-notices.sh /usr/local/bin/collect-notices
 WORKDIR /src
 RUN set -eux \
  && git clone --depth 1 --branch "${APP_VERSION}" https://github.com/pi-hole/FTL.git ftl \
- && test "$(git -C ftl rev-parse HEAD)" = "${APP_COMMIT}" \
+ && { test "$(git -C ftl rev-parse HEAD)" = "${APP_COMMIT}" || { echo "pin check: FTL tag ${APP_VERSION} resolves to $(git -C ftl rev-parse HEAD), expected APP_COMMIT ${APP_COMMIT}" >&2; false; }; } \
  && git clone --depth 1 --branch "${WEB_VERSION}" https://github.com/pi-hole/web.git web \
- && test "$(git -C web rev-parse HEAD)" = "${WEB_COMMIT}"
+ && { test "$(git -C web rev-parse HEAD)" = "${WEB_COMMIT}" || { echo "pin check: web tag ${WEB_VERSION} resolves to $(git -C web rev-parse HEAD), expected WEB_COMMIT ${WEB_COMMIT}" >&2; false; }; }
 # Static FTL. Optional dnsmasq features that would link extra libraries are turned off explicitly (readline also drops
 # GPL-3.0 code and only served the interactive pihole-FTL lua/sqlite3 shells). The configure output is checked so that a
 # missing library cannot silently produce a build without TLS or DNSSEC.
@@ -46,16 +46,16 @@ RUN set -eux \
  && CI_ARCH="$(uname -m)" \
  && export STATIC=true GIT_BRANCH=master GIT_TAG="${APP_VERSION}" GIT_VERSION="${APP_VERSION}" GIT_HASH GIT_DATE CI_ARCH \
  && cmake -S . -B /build -DSTATIC=true -DUSE_READLINE=OFF -DUSE_CONNTRACK=OFF -DUSE_NFTSET=OFF -DUSE_DBUS=OFF 2>&1 | tee /tmp/cmake.log \
- && grep -q 'Compiling statically linked executable' /tmp/cmake.log \
- && grep -q 'Building FTL with TLS support: YES' /tmp/cmake.log \
- && ! grep -q 'DNSSEC support will be disabled' /tmp/cmake.log \
- && ! grep -q 'IDN2 support will be disabled' /tmp/cmake.log \
+ && { grep -q 'Compiling statically linked executable' /tmp/cmake.log || { echo "configure check: FTL is not configured as a static executable" >&2; false; }; } \
+ && { grep -q 'Building FTL with TLS support: YES' /tmp/cmake.log || { echo "configure check: FTL configured without TLS (mbedtls not found)" >&2; false; }; } \
+ && { ! grep -q 'DNSSEC support will be disabled' /tmp/cmake.log || { echo "configure check: DNSSEC libraries (gmp/nettle/hogweed) not found" >&2; false; }; } \
+ && { ! grep -q 'IDN support will be disabled' /tmp/cmake.log || { echo "configure check: IDN2 libraries not found" >&2; false; }; } \
  && cmake --build /build -- -j"$(nproc)" \
  && /build/pihole-FTL verify \
  && /build/pihole-FTL version \
  && readelf -lW /build/pihole-FTL > /tmp/program-headers.txt \
  && grep -q 'LOAD' /tmp/program-headers.txt \
- && ! grep -q 'INTERP' /tmp/program-headers.txt
+ && { ! grep -q 'INTERP' /tmp/program-headers.txt || { echo "link check: pihole-FTL has a dynamic interpreter (not static)" >&2; false; }; }
 # Root filesystem pieces for the final stage. The web interface is copied, not built: upstream's web tree has no build step,
 # and package.json / package-lock.json there are lint tooling that is deliberately not shipped.
 RUN set -eux \
@@ -65,7 +65,7 @@ RUN set -eux \
  && printf 'root:x:0:0:root:/nonexistent:/sbin/nologin\npihole:x:65532:65532:pihole:/nonexistent:/sbin/nologin\n' > /out/ro/etc/passwd \
  && printf 'root:x:0:\npihole:x:65532:\n' > /out/ro/etc/group \
  && test -f /out/ro/var/www/html/admin/index.lp && test -d /out/ro/var/www/html/admin/vendor \
- && test -z "$(find /out/ro/var/www/html/admin -name 'package*.json')"
+ && { test -z "$(find /out/ro/var/www/html/admin -name 'package*.json')" || { echo "web check: lint tooling package*.json would ship in the image" >&2; false; }; }
 # Licence notices (STANDARD 9.1): upstream licence files, notices kept only in source headers, the build-time apk set and
 # component versions. LICENSE texts for the GPL-2.0, LGPL-3.0 and Apache-2.0 alternatives of the apk libraries come from the repo.
 COPY notices/ /out/doc/licenses/
