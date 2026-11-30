@@ -16,7 +16,7 @@ docker exec "${CONTAINER}" /usr/bin/pihole-FTL wait-for "FTL started on" /var/lo
 # 3. DNS over TCP on the mapped high port: the built-in name pi.hole must resolve without any upstream.
 python3 -I - <<'PY'
 import socket, struct
-q = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"\x02pi\x04hole\x00" + b"\x00\x01\x00\x01"
+q = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"\x02po\x04hole\x00" + b"\x00\x01\x00\x01"
 s = socket.create_connection(("127.0.0.1", 1053), timeout=5)
 s.sendall(struct.pack(">H", len(q)) + q)
 n = struct.unpack(">H", s.recv(2))[0]
