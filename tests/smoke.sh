@@ -39,7 +39,7 @@ import socket, ssl
 ctx = ssl.create_default_context()
 ctx.check_hostname = False
 ctx.verify_mode = ssl.CERT_NONE
-with socket.create_connection(("127.0.0.1", 8443), timeout=5) as raw:
+with socket.create_connection(("127.0.0.1", 8080), timeout=5) as raw:
     with ctx.wrap_socket(raw) as s:
         print("TLS ok:", s.version())
 PY
