@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Extra probes, run by the central smoke job against the already-running hardened container (read-only rootfs, all caps
 # dropped, UID 65532, ports 1053/8080/8443 mapped on 127.0.0.1). The image has no shell or dig, so DNS and TLS are probed
 # from the runner, and the binary's own checks are run with `docker exec`.
@@ -51,3 +51,27 @@ with urllib.request.urlopen("http://127.0.0.1:8080/api/info/login", timeout=5) a
     body = json.load(r)
 print("api/info/login:", sorted(body))
 PY
+
+# 6. Fail closed (KD-014): with no password configured, nothing can log in and the API refuses unauthenticated calls.
+here=$(dirname "$0")
+python3 -I "${here}/api_auth.py" 8080 refuse smoke-pw-1
+
+# 7. Setting FTLCONF_webserver_api_password overrides the locked default: a second container, same hardened flags.
+other="${CONTAINER}-pw"
+trap 'docker rm -f -v "${other}" >/dev/null 2>&1 || true' EXIT
+docker rm -f -v "${other}" >/dev/null 2>&1 || true
+docker run -d --name "${other}" --read-only --tmpfs /etc/pihole:size=16m,uid=65532,gid=65532 \
+  --tmpfs /var/log/pihole:size=32m,mode=1777 --tmpfs /run:size=4m,mode=1777 --tmpfs /tmp:size=64m,mode=1777 \
+  --cap-drop ALL --security-opt no-new-privileges=true --user 65532:65532 --pids-limit 512 --memory 1g \
+  -e FTLCONF_webserver_api_password=smoke-pw-1 -p 127.0.0.1:18080:8080 "${IMAGE}" >/dev/null
+for _ in $(seq 1 60); do
+  python3 -I -c 'import urllib.request,sys; urllib.request.urlopen("http://127.0.0.1:18080/admin/login", timeout=2)' 2>/dev/null && break
+  sleep 1
+done
+python3 -I "${here}/api_auth.py" 18080 accept smoke-pw-1 || { docker logs --tail 30 "${other}" >&2; exit 1; }
+
+# 8. Licence material ships: the written source offer and the musl notice (docker cp works on the stopped-shell-less image).
+docker cp "${CONTAINER}:/usr/share/doc/pihole/SOURCE.txt" - | grep -aq 'WRITTEN OFFER FOR SOURCE CODE' \
+  || { echo "licence check: SOURCE.txt lacks the written source offer" >&2; exit 1; }
+docker cp "${CONTAINER}:/usr/share/doc/pihole/licenses/musl-COPYRIGHT.txt" - | grep -aq 'Rich Felker' \
+  || { echo "licence check: musl COPYRIGHT notice missing from the image" >&2; exit 1; }

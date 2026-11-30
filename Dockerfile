@@ -70,8 +70,9 @@ RUN set -eux \
 COPY notices/ /out/doc/licenses/
 RUN set -eux \
  && sh /usr/local/bin/collect-notices /src/ftl /src/web /out/doc/licenses \
- && printf 'Corresponding source for this image (EUPL-1.2 Art. 5, GPL, LGPL):\n\npi-hole/FTL  %s  commit %s  https://github.com/pi-hole/FTL\npi-hole/web  %s  commit %s  https://github.com/pi-hole/web\nBuild recipe: https://github.com/D10Scot/pihole-hardened (Dockerfile, scripts/)\nAlpine libraries linked statically: see build-apk-packages.txt; their source is the Alpine aports tree at the same package versions.\nNo source patch to FTL or web is applied.\n' \
+ && printf 'Corresponding source for this image (EUPL-1.2 Art. 5, GPL, LGPL):\n\npi-hole/FTL  %s  commit %s  https://github.com/pi-hole/FTL\npi-hole/web  %s  commit %s  https://github.com/pi-hole/web\nBuild recipe: https://github.com/D10Scot/pihole-hardened (Dockerfile, scripts/)\nNo source patch to FTL or web is applied.\nSource of the statically linked libraries (versions in build-apk-packages.txt) is not bundled; it is offered in writing below.\n\n' \
       "${APP_VERSION}" "${APP_COMMIT}" "${WEB_VERSION}" "${WEB_COMMIT}" > /out/doc/SOURCE.txt \
+ && cat /out/doc/licenses/WRITTEN-OFFER.txt >> /out/doc/SOURCE.txt \
  && apk list -I 2>/dev/null | sort > /out/doc/build-apk-packages.txt \
  && test -s /out/doc/build-apk-packages.txt \
  && grep -q '^mbedtls-static-' /out/doc/build-apk-packages.txt
@@ -84,7 +85,7 @@ ARG WEB_COMMIT
 LABEL org.opencontainers.image.source="https://github.com/D10Scot/pihole-hardened" \
       org.opencontainers.image.title="pihole" \
       org.opencontainers.image.description="Unofficial hardened Pi-hole FTL and web interface. Not affiliated with Pi-hole LLC." \
-      org.opencontainers.image.licenses="EUPL-1.2 AND GPL-2.0-only AND GPL-3.0-only AND GPL-2.0-or-later AND LGPL-3.0-or-later AND Apache-2.0 AND MIT" \
+      org.opencontainers.image.licenses="EUPL-1.2 AND (GPL-2.0-only OR GPL-3.0-only) AND GPL-2.0-or-later AND LGPL-3.0-or-later AND Apache-2.0 AND MIT" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.revision="${APP_COMMIT}" \
       io.github.d10scot.pihole.web.version="${WEB_VERSION}" \
@@ -96,6 +97,9 @@ USER 65532:65532
 # Hardened defaults, baked in so the published image behaves as smoke-tested. DNS and the web interface listen on
 # unprivileged ports (map host 53 to 1053), so no capability is needed. NTP server/client and nice are off: they would
 # need NET_BIND_SERVICE, SYS_TIME and SYS_NICE. Per-query log lines go to stderr (docker log rotation applies).
+# Fail closed (KD-014): upstream's image generates a random web password when none is set; this image has no start script.
+# A non-empty pwhash that is not a valid hash can never match a password, so the web interface and API refuse every login
+# until the operator sets FTLCONF_webserver_api_password (FTL then computes the hash and replaces this value; tests/smoke.sh).
 ENV TZ=UTC \
     FTLCONF_dns_port=1053 \
     FTLCONF_webserver_port=8080o,[::]:8080o,8443os,[::]:8443os \
@@ -103,7 +107,8 @@ ENV TZ=UTC \
     FTLCONF_ntp_ipv6_active=false \
     FTLCONF_ntp_sync_active=false \
     FTLCONF_misc_nice=0 \
-    FTLCONF_files_log_dnsmasq=-
+    FTLCONF_files_log_dnsmasq=- \
+    FTLCONF_webserver_api_pwhash=locked-set-FTLCONF_webserver_api_password
 EXPOSE 1053/tcp 1053/udp 8080/tcp 8443/tcp
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
   CMD ["/usr/bin/pihole-FTL", "wait-for", "FTL started on", "/var/log/pihole/FTL.log", "1", "0"]

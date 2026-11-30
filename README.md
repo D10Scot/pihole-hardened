@@ -11,8 +11,10 @@ interface, built by the central pipeline in [D10Scot/hardened-images](https://gi
 `65532:65532` on a read-only root filesystem with all capabilities dropped, on the Docker Hardened Images `static` base (no
 shell, no package manager). amd64 and arm64 are both built natively.
 
-**Set a password.** Unlike upstream's image, nothing generates one: without `FTLCONF_webserver_api_password` the web interface and
-API are unauthenticated (known-defects KD-014). The examples below set it and bind the web ports to 127.0.0.1.
+**Set a password.** Unlike upstream's image, nothing generates one. Instead the default is locked: without
+`FTLCONF_webserver_api_password` every login is refused and the API answers 401 (known-defects KD-014). The examples below set
+it and bind the web ports to 127.0.0.1. The locked default is an environment setting, so a password stored in `pihole.toml`
+(for example on a migrated volume) is ignored: set the variable.
 
 **What is not in the image:** gravity (blocklist building) needs bash and is not included, so there is no ad blocking until a
 `gravity.db` exists in `/etc/pihole`; DHCP server mode is unsupported; the `pihole` CLI is absent. See
