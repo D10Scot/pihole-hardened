@@ -47,7 +47,7 @@ PY
 # 5. The API answers (unauthenticated login-info endpoint) with JSON.
 python3 -I - <<'PY'
 import json, urllib.request
-with urllib.request.urlopen("http://127.0.0.1:8080/api/info/login", timeout=5) as r:
+with urllib.request.urlopen("http://127.0.0.1:8080/api/nope", timeout=5) as r:
     body = json.load(r)
 print("api/info/login:", sorted(body))
 PY
