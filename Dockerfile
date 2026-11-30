@@ -4,7 +4,7 @@ ARG APP_VERSION=v6.9
 ARG APP_COMMIT=2a0fcb7421d84d065f4501eb226d2775d3767011
 # renovate: datasource=github-tags depName=pi-hole/web versioning=loose
 ARG WEB_VERSION=v6.6.1
-ARG WEB_COMMIT=fb699c4e3fd6965d1c9a5253250d8a9b3c6f7a0e
+ARG WEB_COMMIT=fb699c4e3fd6965d1c9a5253250d8a9b3c6f7a0f
 
 # Build stage: DHI Alpine 3.24 dev image (apk repo https://dhi.io/apk/alpine/v3.24/main, DHI signing keys). Everything FTL links
 # statically (gmp, nettle, idn2, unistring, mbedtls, musl) comes from that signed repo, instead of the unhashed tarballs
