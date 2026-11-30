@@ -107,5 +107,5 @@ ENV TZ=UTC \
     FTLCONF_files_log_dnsmasq=-
 EXPOSE 1053/tcp 1053/udp 8080/tcp 8443/tcp
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-  CMD ["/usr/bin/pihole-FTL", "wait-for", "FTL started on", "/var/log/pihole/FTL.log", "1"]
+  CMD ["/usr/bin/pihole-FTL", "wait-for", "FTL started on", "/var/log/pihole/FTL.log", "1", "0"]
 ENTRYPOINT ["/usr/bin/pihole-FTL", "no-daemon"]
