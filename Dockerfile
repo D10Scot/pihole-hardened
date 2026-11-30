@@ -107,8 +107,7 @@ ENV TZ=UTC \
     FTLCONF_ntp_ipv6_active=false \
     FTLCONF_ntp_sync_active=false \
     FTLCONF_misc_nice=0 \
-    FTLCONF_files_log_dnsmasq=- \
-    FTLCONF_webserver_api_pwhash=locked-set-FTLCONF_webserver_api_password
+    FTLCONF_files_log_dnsmasq=-
 EXPOSE 1053/tcp 1053/udp 8080/tcp 8443/tcp
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
   CMD ["/usr/bin/pihole-FTL", "wait-for", "FTL started on", "/var/log/pihole/FTL.log", "1", "0"]
