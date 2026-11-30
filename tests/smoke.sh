@@ -11,7 +11,7 @@ got=$(docker exec "${CONTAINER}" /usr/bin/pihole-FTL version)
 [ "${got}" = "${want}" ] || { echo "FTL version '${got}' != image label '${want}'" >&2; exit 1; }
 
 # 2. The healthcheck command works under the hardened flags (a log probe, no shell involved).
-docker exec "${CONTAINER}" /usr/bin/pihole-FTL wait-for "FTL started on" /var/log/pihole/FTL.log 5 0
+docker exec "${CONTAINER}" /usr/bin/pihole-FTL wait-for "FTL never prints this" /var/log/pihole/FTL.log 5 0
 
 # 3. DNS over TCP on the mapped high port: the built-in name pi.hole must resolve without any upstream.
 python3 -I - <<'PY'
