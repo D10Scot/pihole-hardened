@@ -21,7 +21,7 @@ RUN set -eux \
  && apk add --no-cache \
       gcc musl-dev make cmake linux-headers git perl bash \
       gmp-dev gmp-static nettle-dev nettle-static \
-      libidn2-dev libidn2-static libunistring-dev libunistring-static \
+      libidn2-dev libunistring-dev libunistring-static \
       mbedtls-dev mbedtls-static
 # The DHI apk index ships neither xxd nor vim. FTL's build uses xxd -i / -iC -n NAME - / -r -p; this stand-in implements
 # exactly those and fails on anything else (tests/xxd-compat.sh compares it with vim's xxd).
