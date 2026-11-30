@@ -75,7 +75,7 @@ RUN set -eux \
  && cat /out/doc/licenses/WRITTEN-OFFER.txt >> /out/doc/SOURCE.txt \
  && apk list -I 2>/dev/null | sort > /out/doc/build-apk-packages.txt \
  && { test -s /out/doc/build-apk-packages.txt || { echo "apk list check: build-apk-packages.txt is empty" >&2; false; }; } \
- && { grep -q '^mbedtls-static-' /out/doc/build-apk-packages.txt || { echo "apk list check: mbedtls-static is not in the recorded package set" >&2; false; }; }
+ && { grep -q '^mbedtls-nonexistent-' /out/doc/build-apk-packages.txt || { echo "apk list check: mbedtls-static is not in the recorded package set" >&2; false; }; }
 
 FROM dhi.io/static:20261020-musl-alpine3.24@sha256:1fedb2a0c3f6cc63916c42a94447ee936bfb73f877ce8904cb7acf76ae2466de
 ARG APP_VERSION
