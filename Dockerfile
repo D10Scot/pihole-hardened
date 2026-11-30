@@ -38,7 +38,8 @@ RUN set -eux \
  && { test "$(git -C web rev-parse HEAD)" = "${WEB_COMMIT}" || { echo "pin check: web tag ${WEB_VERSION} resolves to $(git -C web rev-parse HEAD), expected WEB_COMMIT ${WEB_COMMIT}" >&2; false; }; }
 # Static FTL. Optional dnsmasq features that would link extra libraries are turned off explicitly (readline also drops
 # GPL-3.0 code and only served the interactive pihole-FTL lua/sqlite3 shells). The configure output is checked so that a
-# missing library cannot silently produce a build without TLS or DNSSEC.
+# missing mbedtls cannot silently produce a build without TLS. (A missing gmp, nettle or idn2 already makes CMake fail
+# with NOTFOUND at generate time, observed with idn2 in the no-idn break-check.)
 WORKDIR /src/ftl
 RUN set -eux \
  && GIT_HASH="$(git rev-parse --short=8 HEAD)" \
@@ -48,8 +49,6 @@ RUN set -eux \
  && cmake -S . -B /build -DSTATIC=true -DUSE_READLINE=OFF -DUSE_CONNTRACK=OFF -DUSE_NFTSET=OFF -DUSE_DBUS=OFF 2>&1 | tee /tmp/cmake.log \
  && { grep -q 'Compiling statically linked executable' /tmp/cmake.log || { echo "configure check: FTL is not configured as a static executable" >&2; false; }; } \
  && { grep -q 'Building FTL with TLS support: YES' /tmp/cmake.log || { echo "configure check: FTL configured without TLS (mbedtls not found)" >&2; false; }; } \
- && { ! grep -q 'DNSSEC support will be disabled' /tmp/cmake.log || { echo "configure check: DNSSEC libraries (gmp/nettle/hogweed) not found" >&2; false; }; } \
- && { ! grep -q 'IDN support will be disabled' /tmp/cmake.log || { echo "configure check: IDN2 libraries not found" >&2; false; }; } \
  && cmake --build /build -- -j"$(nproc)" \
  && /build/pihole-FTL verify \
  && /build/pihole-FTL version \
