@@ -45,7 +45,7 @@ RUN set -eux \
  && GIT_DATE="$(git show -s --date=short --format=%ai HEAD)" \
  && CI_ARCH="$(uname -m)" \
  && export STATIC=true GIT_BRANCH=master GIT_TAG="${APP_VERSION}" GIT_VERSION="${APP_VERSION}" GIT_HASH GIT_DATE CI_ARCH \
- && cmake -S . -B /build -DSTATIC=true -DUSE_READLINE=OFF -DUSE_CONNTRACK=OFF -DUSE_NFTSET=OFF -DUSE_DBUS=OFF 2>&1 | tee /tmp/cmake.log \
+ && cmake -S . -B /build -DSTATIC=true -DUSE_READLINE=OFF -DUSE_CONNTRACK=OFF -DUSE_NFTSET=OFF -DUSE_DBUS=OFF -DUSE_MBED_TLS=OFF 2>&1 | tee /tmp/cmake.log \
  && { grep -q 'Compiling statically linked executable' /tmp/cmake.log || { echo "configure check: FTL is not configured as a static executable" >&2; false; }; } \
  && { grep -q 'Building FTL with TLS support: YES' /tmp/cmake.log || { echo "configure check: FTL configured without TLS (mbedtls not found)" >&2; false; }; } \
  && { ! grep -q 'DNSSEC support will be disabled' /tmp/cmake.log || { echo "configure check: DNSSEC libraries (gmp/nettle/hogweed) not found" >&2; false; }; } \
