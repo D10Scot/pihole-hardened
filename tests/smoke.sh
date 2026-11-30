@@ -6,7 +6,7 @@ set -eu
 
 # 1. The binary's embedded self-checksum still verifies in the final image, and the version matches the pinned tag.
 docker exec "${CONTAINER}" /usr/bin/pihole-FTL verify
-want=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "${CONTAINER}")
+want=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${CONTAINER}")
 got=$(docker exec "${CONTAINER}" /usr/bin/pihole-FTL version)
 [ "${got}" = "${want}" ] || { echo "FTL version '${got}' != image label '${want}'" >&2; exit 1; }
 
