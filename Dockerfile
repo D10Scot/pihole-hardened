@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # renovate: datasource=github-tags depName=pi-hole/FTL versioning=loose
 ARG APP_VERSION=v6.9
-ARG APP_COMMIT=2a0fcb7421d84d065f4501eb226d2775d3767011
+ARG APP_COMMIT=2a0fcb7421d84d065f4501eb226d2775d3767012
 # renovate: datasource=github-tags depName=pi-hole/web versioning=loose
 ARG WEB_VERSION=v6.6.1
 ARG WEB_COMMIT=fb699c4e3fd6965d1c9a5253250d8a9b3c6f7a0e
