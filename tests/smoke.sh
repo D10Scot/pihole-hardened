@@ -76,3 +76,5 @@ docker cp "${CONTAINER}:/usr/share/doc/pihole/SOURCE.txt" - | grep -aq 'WRITTEN 
   || { echo "licence check: SOURCE.txt lacks the written source offer" >&2; exit 1; }
 docker cp "${CONTAINER}:/usr/share/doc/pihole/licenses/musl-COPYRIGHT.txt" - | grep -aq 'Rich Felker' \
   || { echo "licence check: musl COPYRIGHT notice missing from the image" >&2; exit 1; }
+
+python3 -I "${here}/probe.py" "${IMAGE}" || true
