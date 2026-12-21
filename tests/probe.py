@@ -25,12 +25,14 @@ def queries(label, port):
 HARD = ["--read-only", "--tmpfs", "/var/log/pihole:size=32m,mode=1777", "--tmpfs", "/run:size=4m,mode=1777", "--tmpfs", "/tmp:size=64m,mode=1777",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges=true", "--user", "65532:65532"]
 def run(name, extra, vol=None, image=IMAGE):
+    name = "pr-" + name
     v = ["-v", vol + ":/etc/pihole"] if vol else ["--tmpfs", "/etc/pihole:size=64m,uid=65532,gid=65532"]
     sh("docker", "rm", "-f", name, show=False)
     sh("docker", "run", "-d", "--name", name, *HARD, *v, *extra, image)
     time.sleep(8)
     sh("docker", "inspect", "-f", "PROBE running={{.State.Running}}", name)
 def logs(name, pat="WARNING|ERR|gravity|Permission|listen|port|blocking"):
+    name = "pr-" + name
     sh("sh", "-c", "docker logs %s 2>&1 | grep -E '%s' | head -30; docker exec %s /usr/bin/pihole-FTL wait-for 'zzz-never' /var/log/pihole/FTL.log 1 0 >/dev/null 2>&1; docker cp %s:/var/log/pihole/FTL.log - 2>/dev/null | grep -aE '%s' | head -30" % (name, pat, name, name, pat))
 def api(port, method, path, body=None, sid=None):
     req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), method=method, data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -67,12 +69,12 @@ job = ("set -x; /opt/pihole/gravity.sh --newdb && /opt/pihole/gravity.sh --addad
        "chown -R 65532:65532 /etc/pihole; ls -ln /etc/pihole; exit $rc") % LIST
 sh("docker", "run", "--rm", "-v", "pv:/etc/pihole", "-e", "FTLCONF_dns_upstreams=1.1.1.1", "--entrypoint", "bash", OFFICIAL, "-c", job)
 time.sleep(10); queries("C-afterjob", 2058); apiprobe("C-afterjob"); logs("b", "WARNING|ERR|gravity")
-sh("docker", "restart", "b"); time.sleep(8); queries("C-restarted", 2058)
+sh("docker", "restart", "pr-b"); time.sleep(8); queries("C-restarted", 2058)
 print("=== D: privileged ports")
 run("d1", ["-e", "FTLCONF_dns_listeningMode=ALL", "-e", "FTLCONF_dns_port=53", "-p", "127.0.0.1:2059:53/udp", "-p", "127.0.0.1:2059:53/tcp"])
 print("PROBE bridge-53-nocap", q(2059, "pi.hole")); logs("d1")
 for name, extra in [("d2", []), ("d3", ["--cap-add", "NET_BIND_SERVICE"])]:
-    sh("docker", "rm", "-f", "a", "a2", "b", "d1", "d2", show=False)
+    sh("docker", "rm", "-f", "pr-a", "pr-a2", "pr-b", "pr-d1", "pr-d2", show=False)
     run(name, ["--network", "host", "-e", "FTLCONF_dns_listeningMode=ALL", "-e", "FTLCONF_dns_port=54", "-e", "FTLCONF_webserver_port=18091o", *extra])
     print("PROBE host-54", "cap" if extra else "nocap", q(54, "pi.hole")); logs(name)
-sh("docker", "rm", "-f", "d3", show=False)
+sh("docker", "rm", "-f", "pr-d2", "pr-d3", show=False)
