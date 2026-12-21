@@ -1,15 +1,15 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # renovate: datasource=github-tags depName=pi-hole/FTL versioning=loose
-ARG APP_VERSION=v6.9
-ARG APP_COMMIT=2a0fcb7421d84d065f4501eb226d2775d3767011
+ARG APP_VERSION=v6.9.1
+ARG APP_COMMIT=c7990ff1a8668670d64315e00875e6111fb554fa
 # renovate: datasource=github-tags depName=pi-hole/web versioning=loose
-ARG WEB_VERSION=v6.6.1
-ARG WEB_COMMIT=fb699c4e3fd6965d1c9a5253250d8a9b3c6f7a0e
+ARG WEB_VERSION=v6.6.2
+ARG WEB_COMMIT=4680a252bcc1a7be4eb3de66069e8dac3eccc2f3
 
 # Build stage: DHI Alpine 3.24 dev image (apk repo https://dhi.io/apk/alpine/v3.24/main, DHI signing keys). Everything FTL links
 # statically (gmp, nettle, idn2, unistring, mbedtls, musl) comes from that signed repo, instead of the unhashed tarballs
 # upstream's ftl-build image downloads.
-FROM dhi.io/alpine-base:3.24-dev@sha256:277e0dea34591ee4bda601ccd82feaa835d83e8b88d1359bf5e9bdaf91ef94d8 AS build
+FROM dhi.io/alpine-base:3.24-dev@sha256:365f091b7e35dbbb30e9c4c4c88a19994ad1d35a6235442053bb765aa343d5a7 AS build
 ARG APP_VERSION
 ARG APP_COMMIT
 ARG WEB_VERSION
