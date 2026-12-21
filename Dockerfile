@@ -2,8 +2,7 @@
 # renovate: datasource=github-tags depName=pi-hole/FTL versioning=loose
 ARG APP_VERSION=v6.9.1
 ARG APP_COMMIT=c7990ff1a8668670d64315e00875e6111fb554fa
-# pi-hole/web: second pinned component, bumped BY HAND (docs/known-defects.md KD-009). The preset at central v0.2.0 tracks
-# one component, and the scan job accepts exactly one Renovate annotation, so there is none here.
+# renovate: datasource=github-tags depName=pi-hole/web versioning=loose
 ARG WEB_VERSION=v6.6.2
 ARG WEB_COMMIT=4680a252bcc1a7be4eb3de66069e8dac3eccc2f3
 
