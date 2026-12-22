@@ -42,39 +42,26 @@ def api(port, method, path, body=None, sid=None):
     except urllib.error.HTTPError as e: return e.code, e.read().decode()[:900]
     except Exception as e: return "ERR", repr(e)
 
-sh("sysctl", "net.ipv4.ip_unprivileged_port_start")
-print("=== A: defaults only")
-run("a", ["-p", "127.0.0.1:2053:1053/udp", "-p", "127.0.0.1:2053:1053/tcp"]); queries("A-defaults", 2053); logs("a")
-print("=== A2: listeningMode ALL, no upstream")
-run("a2", ["-e", "FTLCONF_dns_listeningMode=ALL", "-p", "127.0.0.1:2057:1053/udp", "-p", "127.0.0.1:2057:1053/tcp"]); queries("A2-noupstream", 2057)
-print("=== B: upstream + password, named volume, no gravity")
-sh("docker", "volume", "rm", "-f", "pv", show=False)
-# a named volume takes the ownership of the image directory on first mount
-B = ["-e", "FTLCONF_dns_listeningMode=ALL", "-e", "FTLCONF_dns_upstreams=1.1.1.1", "-e", "FTLCONF_webserver_api_password=pw",
-     "-e", 'FTLCONF_dns_hosts=10.9.8.7 printer.lan', "-p", "127.0.0.1:2058:1053/udp", "-p", "127.0.0.1:2058:1053/tcp", "-p", "127.0.0.1:18090:8080"]
-run("b", B, vol="pv"); queries("B-nogravity", 2058); logs("b")
-def session():
-    st, body = api(18090, "POST", "/api/auth", {"password": "pw"}); return json.loads(body)["session"]["sid"]
-def apiprobe(label):
-    s = session()
-    for m, p, body in [("GET", "/api/lists", None), ("GET", "/api/domains", None), ("GET", "/api/groups", None), ("GET", "/api/clients", None),
-                       ("POST", "/api/domains/deny/exact", {"domain": "example.org"}), ("GET", "/api/dns/blocking", None), ("GET", "/api/stats/summary", None)]:
-        print("PROBE", label, m, p, api(18090, m, p, body, s))
-    time.sleep(4)
-    print("PROBE", label, "after deny example.org udp", q(2058, "example.org"))
-    print("PROBE", label, "POST /api/action/gravity", api(18090, "POST", "/api/action/gravity", None, s))
-apiprobe("B-nogravity")
-print("=== C: external gravity job with the official image on the same volume")
-job = ("set -x; /opt/pihole/gravity.sh --newdb && /opt/pihole/gravity.sh --addadlist '%s' && pihole -g; rc=$?; "
-       "chown -R 65532:65532 /etc/pihole; ls -ln /etc/pihole; exit $rc") % LIST
-sh("docker", "run", "--rm", "-v", "pv:/etc/pihole", "-e", "FTLCONF_dns_upstreams=1.1.1.1", "--entrypoint", "bash", OFFICIAL, "-c", job)
-time.sleep(10); queries("C-afterjob", 2058); apiprobe("C-afterjob"); logs("b", "WARNING|ERR|gravity")
-sh("docker", "restart", "pr-b"); time.sleep(8); queries("C-restarted", 2058)
-print("=== D: privileged ports")
-run("d1", ["-e", "FTLCONF_dns_listeningMode=ALL", "-e", "FTLCONF_dns_port=53", "-p", "127.0.0.1:2059:53/udp", "-p", "127.0.0.1:2059:53/tcp"])
-print("PROBE bridge-53-nocap", q(2059, "pi.hole")); logs("d1")
-for name, extra in [("d2", []), ("d3", ["--cap-add", "NET_BIND_SERVICE"])]:
-    sh("docker", "rm", "-f", "pr-a", "pr-a2", "pr-b", "pr-d1", "pr-d2", show=False)
-    run(name, ["--network", "host", "-e", "FTLCONF_dns_listeningMode=ALL", "-e", "FTLCONF_dns_port=54", "-e", "FTLCONF_webserver_port=18091o", *extra])
-    print("PROBE host-54", "cap" if extra else "nocap", q(54, "pi.hole")); logs(name)
-sh("docker", "rm", "-f", "pr-d2", "pr-d3", show=False)
+
+def ip(name): return sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", "pr-" + name, show=False).stdout.strip()
+for srv in ["1.1.1.1", "8.8.8.8"]:
+    m = struct.pack(">HHHHHH", 1, 0x0100, 1, 0, 0, 0) + b"\x07example\x03com\x00\x00\x01\x00\x01"
+    try:
+        c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(5); c.sendto(m, (srv, 53)); r = c.recv(4096); print("PROBE runner->", srv, "rcode", r[3] & 15)
+    except Exception as e: print("PROBE runner->", srv, "ERR", repr(e))
+run("up", ["-e", "FTLCONF_dns_listeningMode=ALL", "-e", "FTLCONF_dns_hosts=10.1.2.3 upstream-test.example"])
+run("fw", ["-e", "FTLCONF_dns_listeningMode=ALL", "-e", "FTLCONF_dns_upstreams=%s#1053" % ip("up"), "-p", "127.0.0.1:2060:1053/udp", "-p", "127.0.0.1:2060:1053/tcp"])
+print("PROBE hermetic-forward udp", q(2060, "upstream-test.example")); print("PROBE hermetic-forward tcp", q(2060, "upstream-test.example", "tcp"))
+for n, srv in enumerate(["1.1.1.1", "8.8.8.8"]):
+    run("pub%d" % n, ["-e", "FTLCONF_dns_listeningMode=ALL", "-e", "FTLCONF_dns_upstreams=" + srv, "-p", "127.0.0.1:%d:1053/udp" % (2070 + n)])
+    for i in range(3): print("PROBE public-forward", srv, q(2070 + n, "example.com"))
+    logs("pub%d" % n, "WARNING|ERR|example.com|upstream|forward")
+# repeat gravity job: seed once, then update an existing database
+sh("docker", "volume", "rm", "-f", "pv2", show=False)
+run("g", ["-e", "FTLCONF_dns_listeningMode=ALL", "-p", "127.0.0.1:2080:1053/udp"], vol="pv2")
+seed = "/opt/pihole/gravity.sh --newdb && /opt/pihole/gravity.sh --addadlist '%s' && pihole -g; rc=$?; chown -R 65532:65532 /etc/pihole; exit $rc" % LIST
+update = "pihole -g; rc=$?; chown -R 65532:65532 /etc/pihole; ls -ln /etc/pihole; exit $rc"
+for label, job in [("seed", seed), ("update", update)]:
+    r = sh("docker", "run", "--rm", "-v", "pv2:/etc/pihole", "--entrypoint", "bash", OFFICIAL, "-c", job)
+    time.sleep(10); print("PROBE job", label, "rc", r.returncode, "doubleclick", q(2080, "doubleclick.net"), "pi.hole", q(2080, "pi.hole"))
+logs("g", "WARNING|ERR|gravity")
