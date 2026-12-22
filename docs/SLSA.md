@@ -6,9 +6,8 @@
   upstream's release binary) is strictly weaker: the release asset has only a `.sha1`, and `gh attestation verify` finds no
   attestation because upstream's attest step is skipped on release runs.
 - **SLSA claim:** Designed for L3, not observed: no image has been published and verified yet.
-  Publishing runs only from `main`, so nothing is observable until the first pull request merges, and the central workflows this repository calls are
-  themselves not yet merged (see known-defects KD-002).
-- **Upstream assurance (observed 2026-11-30):**
+  Publishing runs only from `main`, so nothing is observable until the first pull request merges. The callers pin central `v0.2.0`.
+- **Upstream assurance (observed 2026-11-30, tags re-checked 2026-12-22):**
   - FTL, web and the container packaging are unsigned: lightweight tags, release commits signed only by GitHub's web-flow,
     no SLSA provenance on release binaries. Source integrity is "pinned commit" (`APP_COMMIT`, `WEB_COMMIT`); the build fails
     if either tag stops resolving to its commit. Upstream makes no SLSA claim for the artifacts.
@@ -21,6 +20,7 @@
   library tarballs fetched without checksums, an unpinned `git clone`) with signed, provenance-bearing inputs.
 - **Build inputs beyond the pinned commits:** the Alpine library packages are installed unpinned from the signed DHI index
   (known-defects KD-001); `scripts/xxd.pl` replaces the missing `xxd` (KD-005). No language package registry is used.
+- **Patch automation:** inactive (central Renovate is in dry run); the pi-hole/web pin is not tracked (KD-009).
 - **Deviations:** none from STANDARD.md checked rules; see [known-defects.md](known-defects.md) for gaps.
 
 Signing and attestation happen only inside `D10Scot/hardened-images/.github/workflows/publish-image.yml`,

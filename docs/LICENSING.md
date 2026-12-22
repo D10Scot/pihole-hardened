@@ -1,13 +1,13 @@
 # Licence obligations and how this repository meets them
 
-Recorded 2026-11-30 from the upstream trees at the pinned commits.
+Recorded 2026-11-30, re-checked 2026-12-22, from the upstream trees at the pinned commits.
 
 | Component | Licence | Obligation | How it is met |
 | --- | --- | --- | --- |
 | pi-hole/FTL (daemon, API, webserver) | EUPL-1.2 | Keep the licence text and notices; make the source available; distribute modifications of the Work under EUPL | `/usr/share/doc/pihole/licenses/FTL-EUPL-1.2.txt`. Source: this repository's `Dockerfile` pins `pi-hole/FTL` at `APP_COMMIT` (public) and builds it unmodified. |
 | pi-hole/web | EUPL-1.2 | Same | `web-EUPL-1.2.txt`; pinned at `WEB_COMMIT`; copied unmodified. |
 | Vendored web assets (`web/vendor`) | various (MIT mostly) | Keep each notice | `web-vendor-LICENSE.txt` is AdminLTE's MIT text only; the other libraries' notices travel in their in-file headers, which ship unmodified; the files are shipped in place under `/var/www/html/admin/vendor`. |
-| dnsmasq fork `pi-hole-v2.93+42` (in FTL) | GPL-2.0 or GPL-3.0 | Source offer, licence text | `dnsmasq-GPL-3.0.txt`; the source is the FTL tree at `APP_COMMIT`. |
+| dnsmasq fork `pi-hole-v2.93+73` (in FTL) | GPL-2.0 or GPL-3.0 | Source offer, licence text | `dnsmasq-GPL-3.0.txt`; the source is the FTL tree at `APP_COMMIT`. |
 | sqlite, Lua, civetweb, cJSON, miniz, tre-regex, tomlc17, inspect.lua (in FTL) | public domain, MIT, BSD-style | Keep the notice | Notices cut from the sources by `scripts/collect-notices.sh` into `/usr/share/doc/pihole/licenses/`; versions in `components.txt`. |
 | gmp, nettle, libidn2, libunistring (static, Alpine) | `LGPL-3.0-or-later OR GPL-2.0-or-later` | Source and the means to rebuild | The GPL-2.0-or-later option is taken, which EUPL-1.2 Appendix lists as compatible. Source is not bundled: a GPL-2.0 s.3(b) written offer (3 years, cost of distribution, contact via the repository's issues) covers the exact versions in `build-apk-packages.txt`, with this public build recipe (`notices/WRITTEN-OFFER.txt`, appended to `SOURCE.txt`). Whether DHI's apk builds carry patches beyond upstream and Alpine's is unverified (KD-017). Texts: `GPL-2.0-only.txt`, `LGPL-3.0-only.txt`. |
 | mbedtls (static, Alpine) | `Apache-2.0 OR GPL-2.0-or-later` | Notice, licence text | `Apache-2.0.txt`. |

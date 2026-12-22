@@ -6,19 +6,40 @@
 
 **Unofficial.** Not affiliated with or endorsed by Pi-hole LLC. "Pi-hole" and "FTLDNS" are trademarks of Pi-hole LLC.
 
-Hardened, rebuilt-from-source packaging of [Pi-hole](https://pi-hole.net) FTL (v6.9, static musl build) and the v6.6.1 web
+> **This image does not block ads as shipped, and it resolves nothing on the internet until you name an upstream DNS
+> server.** It contains Pi-hole's DNS engine and web interface, but not the blocklist builder ("gravity") or any
+> blocklist. If you want a working ad blocker today, use the official `pihole/pihole` image.
+
+Hardened, rebuilt-from-source packaging of [Pi-hole](https://pi-hole.net) FTL (v6.9.1, static musl build) and the v6.6.2 web
 interface, built by the central pipeline in [D10Scot/hardened-images](https://github.com/D10Scot/hardened-images). Runs as
 `65532:65532` on a read-only root filesystem with all capabilities dropped, on the Docker Hardened Images `static` base (no
-shell, no package manager). amd64 and arm64 are both built natively.
+shell, no package manager). amd64 and arm64 are both built natively. Nothing has been published yet.
 
-**Set a password.** Unlike upstream's image, nothing generates one. Instead the default is locked: without
-`FTLCONF_webserver_api_password` every login is refused and the API answers 401 (known-defects KD-014). The examples below set
-it and bind the web ports to 127.0.0.1. The locked default is an environment setting, so a password stored in `pihole.toml`
-(for example on a migrated volume) is ignored: set the variable.
+## Compared with the official `pihole/pihole` image
 
-**What is not in the image:** gravity (blocklist building) needs bash and is not included, so there is no ad blocking until a
-`gravity.db` exists in `/etc/pihole`; DHCP server mode is unsupported; the `pihole` CLI is absent. See
-[docs/known-defects.md](docs/known-defects.md) KD-004, KD-007, KD-008.
+"Observed" means seen in a throwaway CI probe of this image on 2026-12-22; the rest is read from upstream's container scripts
+at `2026.12.0` or from this repository's `Dockerfile`.
+
+| | Official image | This image |
+| --- | --- | --- |
+| Ad and tracker blocking | On from first start: it builds `gravity.db` with the StevenBlack list (about 92,000 domains) | **Off.** No list, no `gravity.db` (observed) |
+| Weekly list updates | Yes (cron) | **None** |
+| Allow/deny lists, regex, groups, clients, adlists in the web UI or API | Work | **Fail** with "Database not available" (observed) |
+| "Update gravity" button and API | Work | **Fail** ("Gravity failed", observed) |
+| Upstream DNS when you set none | Google `8.8.8.8`, `8.8.4.4` | **None: internet names are refused** (observed). Set `FTLCONF_dns_upstreams` |
+| Admin password when you set none | Random, printed to the log | Locked: every login is refused |
+| Local DNS records, CNAMEs, query log, statistics | Yes | Yes (local records observed) |
+| Built-in special names (Firefox DoH canary and similar) | Blocked | Blocked (canary observed) |
+| `pihole` CLI, `macvendor.db`, update checker, log rotation | Yes | No |
+| DHCP server | With `NET_ADMIN` | Unsupported |
+| NTP server and client | On by default | Off |
+| Process | Starts as root, has a shell, curl, git, apk | Non-root, read-only, no capabilities, no shell |
+
+So what you keep is a logging, forwarding DNS server with local records and a web dashboard. What you lose is the blocking.
+Whether and how to add it is an open decision ([docs/known-defects.md](docs/known-defects.md) KD-004).
+
+**Set a password.** Without `FTLCONF_webserver_api_password` every login is refused and the API answers 401 (KD-014). The
+locked default is an environment setting, so a password stored in `pihole.toml` (for example on a migrated volume) is ignored.
 
 ## Run
 
@@ -37,6 +58,7 @@ docker run -d --name pihole \
   --user 65532:65532 \
   -p 53:1053/tcp -p 53:1053/udp -p 127.0.0.1:8080:8080 -p 127.0.0.1:8443:8443 \
   -e FTLCONF_dns_listeningMode=ALL \
+  -e 'FTLCONF_dns_upstreams=9.9.9.9;149.112.112.112' \
   -e FTLCONF_webserver_api_password=change-me \
   ghcr.io/d10scot/pihole:latest
 ```
@@ -65,10 +87,24 @@ services:
       - "127.0.0.1:8443:8443"
     environment:
       FTLCONF_dns_listeningMode: "ALL"
+      FTLCONF_dns_upstreams: "9.9.9.9;149.112.112.112"
       FTLCONF_webserver_api_password: "change-me"
 volumes:
   pihole-etc:
 ```
+
+The upstream servers above (Quad9) are an example; choose your own.
+
+## Port 53 without root
+
+No capability is needed or added. Tested in CI on 2026-12-22:
+
+- **Bridge networking (supported):** publish host port 53 to container port 1053, as above. Binding port 53 inside the
+  container also worked with all capabilities dropped, because Docker lowers the unprivileged port limit in the container's
+  own network namespace; other runtimes may not.
+- **Host networking:** a non-root process cannot bind a port below 1024, and `--cap-add NET_BIND_SERVICE` does **not** help
+  (`failed to create listening socket ... Permission denied`, with and without it). Only an unprivileged port such as the
+  default 1053 can work, or the host would have to lower `net.ipv4.ip_unprivileged_port_start` (not tested).
 
 Settings baked in as `ENV` (override by setting the same variable; settings given by environment are read-only in the UI):
 `FTLCONF_dns_port=1053`, `FTLCONF_webserver_port=8080o,[::]:8080o,8443os,[::]:8443os`, NTP server and client off, `misc_nice=0`,
@@ -78,11 +114,12 @@ Verify before running: [docs/VERIFY.md](docs/VERIFY.md).
 
 ## How patches arrive
 
-Renovate (shared preset `renovate/image.json`) opens pull requests for base digests, FTL, web and GitHub Actions after a 7-day
-minimum release age. Base digest bumps automerge once the required checks are green. FTL and web release together and are bumped
-in one grouped PR that always waits for review, because upstream ships security fixes in minor releases (known-defects UD-003,
-KD-009). A weekly rebuild (Mondays 03:00 UTC) picks up current DHI base and apk library patches, and a weekly rescan opens an
-issue for any fixable HIGH or CRITICAL finding.
+**Automation is inactive today.** Central Renovate runs in dry run and opens no pull requests. When it is switched on, base
+image and GitHub Actions updates arrive as pull requests under the preset at `v0.2.0`; FTL bumps always wait for a person
+(`renovate.json`); the web interface pin is **not tracked at all** and is bumped by hand (KD-009). Upstream security fixes
+have to be watched manually (UD-003). Once published, a weekly rebuild picks up DHI base and library patches and a weekly
+rescan reports fixable HIGH or CRITICAL findings, but neither can see code compiled into FTL or the web's JavaScript
+(KD-003). The web interface currently ships a JavaScript library with a known HIGH advisory (UD-002).
 
 ## Differences from the upstream image
 
