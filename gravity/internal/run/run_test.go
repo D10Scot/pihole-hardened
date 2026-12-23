@@ -28,7 +28,8 @@ type world struct {
 	spaced  int
 	set     gravdb.ListSet
 	restore *gravdb.Restore
-	over    []gravdb.List
+	skipped []gravdb.SkippedBackup
+	fresh   bool
 	// Errors by step name: "build", "lists", "finish", "swap", "parse 1", "failed 1", "store 1", "newtemp 1".
 	errs map[string]error
 	// bodies and fetchErrs are by address; cached holds the copies by list id.
@@ -84,11 +85,12 @@ func (w *world) CheckSpace(uint64) error {
 	}
 	return nil
 }
-func (w *world) OverLimit(gravdb.ListSet) []gravdb.List { return w.over }
-func (w *world) Build(context.Context) error            { return w.did("build") }
-func (w *world) Restored() *gravdb.Restore              { return w.restore }
-func (w *world) Finish(context.Context) error           { return w.did("finish") }
-func (w *world) Discard(context.Context) error          { return w.did("discard") }
+func (w *world) Skipped() []gravdb.SkippedBackup { return w.skipped }
+func (w *world) Recreated() bool                 { return w.fresh }
+func (w *world) Build(context.Context) error     { return w.did("build") }
+func (w *world) Restored() *gravdb.Restore       { return w.restore }
+func (w *world) Finish(context.Context) error    { return w.did("finish") }
+func (w *world) Discard(context.Context) error   { return w.did("discard") }
 func (w *world) Lists(context.Context) (gravdb.ListSet, error) {
 	return w.set, w.did("lists")
 }
@@ -521,19 +523,68 @@ func TestSwappingIsAnnounced(t *testing.T) {
 // exceeded and their host is down.
 func TestPruneKeepsListsOverTheLimit(t *testing.T) {
 	w := newWorld(t, "a:1")
-	w.set.Excess, w.over = 1, []gravdb.List{{ID: 1001, Address: "z:over"}}
+	w.set.Excess, w.set.Over = 1, []gravdb.List{{ID: 1001, Address: "z:over"}}
 	if _, err := w.update(); err != nil {
 		t.Fatal(err)
 	}
 	w.index("prune map[1:a:1 1001:z:over]")
 
-	// Only counted: which copies to keep is not known, so all are.
+	// One excess list has no usable address, so it has no copy to keep and does not stop the pruning.
 	w = newWorld(t, "a:1")
-	w.set.Excess = 1
+	w.set.Excess, w.set.Over = 2, []gravdb.List{{ID: 1001, Address: "z:over"}}
 	if _, err := w.update(); err != nil {
 		t.Fatal(err)
 	}
-	if got := w.matching("prune"); len(got) != 0 {
-		t.Errorf("pruned without knowing the lists over the limit: %q", got)
+	w.index("prune map[1:a:1 1001:z:over]")
+}
+
+func TestUnusableBackupsAreNamed(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		w := newWorld(t, "a:1")
+		w.skipped = []gravdb.SkippedBackup{{Number: 1, Err: errors.New("bad page\n  [✓] Done.")}, {Number: 3, Err: errors.New("no version")}}
+		if failed {
+			w.errs["build"] = gravdb.ErrNoUsableDatabase
+		}
+		_, err := w.update()
+		if failed == (err == nil) {
+			t.Fatal(err)
+		}
+		out := w.out.String()
+		for _, want := range []string{"Backup gravity.db.1 could not be used: bad page", "gravity.db.3 could not be used: no version"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("failed=%v: output lacks %q:\n%s", failed, want, out)
+			}
+		}
+		if n := strings.Count(out, "\n  [✓] Done."); n != map[bool]int{false: 1, true: 0}[failed] {
+			t.Errorf("failed=%v: %d success lines:\n%s", failed, n, out)
+		}
+	}
+}
+
+func TestReplacedEmptyDatabaseIsSaid(t *testing.T) {
+	const said = "it was replaced by a new one with the default list"
+	w := newWorld(t, "a:1")
+	if _, err := w.update(); err != nil || strings.Contains(w.out.String(), said) {
+		t.Fatalf("%v: said without cause:\n%s", err, w.out.String())
+	}
+	w = newWorld(t, "a:1")
+	w.fresh = true
+	if _, err := w.update(); err != nil || !strings.Contains(w.out.String(), said) {
+		t.Errorf("%v: not said:\n%s", err, w.out.String())
+	}
+}
+
+func TestCopyFailureSaysBlockingGoesOn(t *testing.T) {
+	w := newWorld(t, "a:1")
+	w.errs["build"] = fmt.Errorf("%w: no such table", gravdb.ErrCopyFailed)
+	if _, err := w.update(); !errors.Is(err, gravdb.ErrCopyFailed) {
+		t.Fatal(err)
+	}
+	want := "healthy but could not be processed. It was kept, and blocking continues with the old lists"
+	if out := w.out.String(); !strings.Contains(out, want) || !strings.Contains(out, "no such table") {
+		t.Errorf("output does not say what happened:\n%s", out)
+	}
+	if got := w.matching("swap"); len(got) != 0 {
+		t.Errorf("swapped: %q", got)
 	}
 }

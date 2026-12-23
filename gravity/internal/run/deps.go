@@ -28,9 +28,11 @@ type Database interface {
 type Rebuild interface {
 	Build(context.Context) error
 	Restored() *gravdb.Restore
+	// Skipped are the backups Build passed over, also when it then failed.
+	Skipped() []gravdb.SkippedBackup
+	// Recreated reports that Build put a new database in the place of an empty file.
+	Recreated() bool
 	Lists(context.Context) (gravdb.ListSet, error)
-	// OverLimit are the enabled lists that Lists left out for being over gravdb.MaxLists, as far as they are known.
-	OverLimit(gravdb.ListSet) []gravdb.List
 	CheckList(context.Context, gravdb.List, string) (gravdb.Counts, error)
 	Parse(context.Context, gravdb.List, string, gravdb.Status, bool) (string, error)
 	Failed(context.Context, gravdb.List) error
@@ -81,7 +83,6 @@ func (g gravity) Recover(ctx context.Context, l Lock) (Rebuild, error) {
 
 type rebuild struct{ *gravdb.Update }
 
-// gravdb only counts these lists so far.
-func (r rebuild) OverLimit(gravdb.ListSet) []gravdb.List { return nil }
-
-func (r rebuild) Restored() *gravdb.Restore { return r.Update.Restored }
+func (r rebuild) Restored() *gravdb.Restore       { return r.Update.Restored }
+func (r rebuild) Skipped() []gravdb.SkippedBackup { return r.Update.Skipped }
+func (r rebuild) Recreated() bool                 { return r.Update.Recreated }

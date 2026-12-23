@@ -62,6 +62,9 @@ func Update(ctx context.Context, cfg Config) (Report, error) {
 	switch {
 	case errors.Is(err, gravdb.ErrBusy):
 		u.out.Line("  [✗] Another gravity run is in progress, not starting a second one")
+	case errors.Is(err, gravdb.ErrCopyFailed):
+		u.out.Line("  [✗] The gravity database is healthy but could not be processed. It was kept, and blocking "+
+			"continues with the old lists (%v)", err)
 	case err != nil:
 		u.out.Line("  [✗] %v", err)
 	default:
@@ -133,13 +136,22 @@ func (u *update) recovered(ctx context.Context) (err error) {
 }
 
 func (u *update) build(ctx context.Context) (gravdb.ListSet, error) {
-	if err := u.rebuild.Build(ctx); err != nil {
+	err := u.rebuild.Build(ctx)
+	// Also after a failure: which backups there are and why none would do is what the user needs then.
+	for _, s := range u.rebuild.Skipped() {
+		u.out.Line("  [✗] Backup gravity.db.%d could not be used: %v", s.Number, s.Err)
+	}
+	if err != nil {
 		return gravdb.ListSet{}, err
 	}
 	u.out.Line("  [✓] Preparing new gravity database")
 	if r := u.rebuild.Restored(); r != nil {
 		u.out.Line("  [✓] Successfully restored from backup (gravity.db.%d at %s)",
 			r.Number, r.Time.UTC().Format("2006-01-02 15:04:05 UTC"))
+	}
+	if u.rebuild.Recreated() {
+		u.out.Line("  [i] The gravity database was empty and no backup was usable: it was replaced by a new one " +
+			"with the default list")
 	}
 	set, err := u.rebuild.Lists(ctx)
 	if err != nil {
@@ -198,14 +210,10 @@ func (u *update) swap(ctx context.Context) error {
 
 // prune removes the copies of lists that are gone. It runs only after a successful swap.
 func (u *update) prune(set gravdb.ListSet) {
-	over := u.rebuild.OverLimit(set)
-	// An enabled list keeps its copy whether this run used it or not. With some of them unknown nothing is removed.
-	if len(over) < set.Excess {
-		u.out.Line("  [i] Cached copies were not cleaned up, because of the lists over the limit")
-		return
-	}
+	// An enabled list keeps its copy whether this run used it or not. Excess lists that Over leaves out have no
+	// usable address, so there is nothing of theirs to keep.
 	enabled := map[int64]string{}
-	for _, l := range slices.Concat(set.Lists, over) {
+	for _, l := range slices.Concat(set.Lists, set.Over) {
 		enabled[int64(l.ID)] = l.Address
 	}
 	if err := u.cache.Prune(enabled); err != nil {
