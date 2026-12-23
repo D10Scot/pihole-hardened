@@ -114,6 +114,8 @@ one does the work and the other says that it is busy.
       - /tmp:size=64m,mode=1777
     volumes:
       - pihole-etc:/etc/pihole
+    environment:
+      FTLCONF_dns_upstreams: "9.9.9.9;149.112.112.112"   # as above; also finds list hosts that Pi-hole itself blocks
     healthcheck:                           # the image's own check is for the DNS container
       test: ["CMD", "/usr/local/bin/pihole", "scheduler-health"]
       interval: 5m
@@ -122,7 +124,8 @@ one does the work and the other says that it is busy.
 ```
 
 It shares the volume, so it can read Pi-hole's settings and keys: it separates load and crashes, not access. With plain
-`docker run`, use `--entrypoint /usr/local/bin/pihole IMAGE scheduler` and `--no-healthcheck`: `--health-cmd` needs a shell,
+`docker run`, use the same options and `FTLCONF_dns_upstreams`, no published ports, `--entrypoint /usr/local/bin/pihole IMAGE scheduler`
+and `--no-healthcheck`: `--health-cmd` needs a shell,
 which this image does not have.
 
 **Lists over plain HTTP.** Anyone on the path can change such a list. To accept one, name its host in both containers:
