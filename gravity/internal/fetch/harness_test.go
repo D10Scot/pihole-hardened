@@ -176,7 +176,9 @@ func (e *env) config() Config {
 	return Config{
 		Policy: testPolicy(), Resolver: e.system, FallbackResolver: e.upstream,
 		RootCAs: testRoots, Dial: e.dial,
-		Limits: Limits{ConnectTimeout: 2 * time.Second, HeaderTimeout: 2 * time.Second, ListTimeout: 5 * time.Second},
+		// Generous, so that no test depends on the speed of the machine. A test
+		// of a limit sets that one short.
+		Limits: Limits{ConnectTimeout: 30 * time.Second, HeaderTimeout: 30 * time.Second, ListTimeout: time.Minute},
 	}
 }
 
@@ -210,6 +212,16 @@ func wantError(t *testing.T, err error, text string) {
 
 func body(s string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, s) }
+}
+
+// stall says nothing more until the client has gone.
+func stall(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+
+// stallAfter sends the start of a list and then stalls.
+func stallAfter(w http.ResponseWriter, r *http.Request) {
+	io.WriteString(w, "a.example\n")
+	w.(http.Flusher).Flush()
+	stall(w, r)
 }
 
 func to(location string) http.HandlerFunc {

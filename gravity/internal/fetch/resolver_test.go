@@ -89,7 +89,7 @@ func TestUpstreamResolverAsksThatServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	got, err := r.LookupNetIP(ctx, "ip", "lists.example")
 	if err != nil || len(got) != 1 || got[0].Unmap() != netip.MustParseAddr(pubA) {
