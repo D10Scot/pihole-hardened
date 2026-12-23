@@ -177,6 +177,15 @@ func generated(random *rand.Rand, names int) string {
 	return b.String()
 }
 
+func longNames(n int) string {
+	var b strings.Builder
+	label := strings.Repeat("x", 47)
+	for i := range n {
+		fmt.Fprintf(&b, "%06x.%s.%s.%s.%s.%s.example\n", i, label, label, label, label, label)
+	}
+	return b.String()
+}
+
 // TestNoListCostsAnotherItsDomains (R13): for any lists that fitted in the run before, whatever one of them brings now,
 // no other loses its domains. The size limit is the least the old lists are sure to fit in.
 func TestNoListCostsAnotherItsDomains(t *testing.T) {
@@ -212,8 +221,11 @@ func TestNoListCostsAnotherItsDomains(t *testing.T) {
 		for id := 1; id <= lists; id++ {
 			address := fmt.Sprintf("l:%d", id)
 			switch {
-			case id == changed:
+			case id == changed && random.IntN(2) == 0:
 				v.servers.bodies[address] = generated(random, random.IntN(4000))
+			case id == changed:
+				// Long names, whose estimate the database comes closest to, in any amount up to what the limit holds.
+				v.servers.bodies[address] = longNames(random.IntN(int(v.limit/600) + 1))
 			case random.IntN(3) == 0:
 				v.servers.answers[address] = fetch.NotModified
 			case random.IntN(2) == 0:
