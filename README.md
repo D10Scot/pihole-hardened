@@ -121,7 +121,8 @@ first pull request merges. From then, under the preset at `v0.3.0`, base image, 
 (`renovate.json`). They arrive separately, so whoever reviews one checks that upstream released those FTL, web and core versions to run together (KD-009). Upstream
 security fixes have to be watched manually (UD-003). Once published, a weekly rebuild picks up DHI base and library
 patches and a weekly rescan reports fixable HIGH or CRITICAL findings, but neither can see code compiled into FTL or the web's
-JavaScript (KD-003). The web interface currently ships a JavaScript library with a known HIGH advisory (UD-002).
+JavaScript (KD-003). The web interface's DataTables library is replaced at build time with 1.13.11, because the 1.10.21 that upstream
+vendors has a known HIGH advisory; its Bootstrap 3.4.1 is shipped as upstream ships it, with two medium advisories (UD-002).
 
 ## Differences from the upstream image
 
