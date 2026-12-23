@@ -76,3 +76,7 @@ docker cp "${CONTAINER}:/usr/share/doc/pihole/SOURCE.txt" - | grep -aq 'WRITTEN 
   || { echo "licence check: SOURCE.txt lacks the written source offer" >&2; exit 1; }
 docker cp "${CONTAINER}:/usr/share/doc/pihole/licenses/musl-COPYRIGHT.txt" - | grep -aq 'Rich Felker' \
   || { echo "licence check: musl COPYRIGHT notice missing from the image" >&2; exit 1; }
+
+# 9. The gravity updater on the finished image (docs/gravity-design.md section 7): its own network, list and DNS
+# servers, and containers, all removed again.
+python3 -I "${here}/gravity_smoke.py"

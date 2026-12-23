@@ -587,6 +587,12 @@ func (c *Client) body(ctx context.Context, res *Result, resp *http.Response, dst
 			return broken(err)
 		}
 	}
+	// The end of a body is not proof that it is whole once the time is up:
+	// closing a TLS connection says so to the server before the socket is shut,
+	// and a server that answers by finishing its response can still be read.
+	if ctx.Err() != nil {
+		return fail(msgBroken)
+	}
 	res.WireBytes = wire.n
 	res.SHA256 = hex.EncodeToString(hash.Sum(nil))
 	return nil
