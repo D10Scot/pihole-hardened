@@ -29,6 +29,13 @@ Shipped files: `datatables.min.js` is the core file followed by the integration 
 Renovate does not track these files and vulnerability scanners do not see them (KD-003). Advisories against DataTables have to
 be watched by hand.
 
+## Visible differences
+
+Observed in a browser against upstream's files: the scripts behaved the same, but the 1.13.11 stylesheet, which the Pi-hole
+themes were not written for, looks different. Selected rows are solid blue with white text instead of the theme's selection
+colour, the theme's zebra striping is replaced by a very faint overlay, the sort arrows are a different shape and fainter, and
+the "Processing..." text is an animated row of dots.
+
 ## When to delete this
 
 Delete this directory, `scripts/replace-datatables.sh` and its step in the `Dockerfile` when the pinned `pi-hole/web` vendors
