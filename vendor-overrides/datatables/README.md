@@ -33,11 +33,15 @@ Both licence texts are copied to `/usr/share/doc/pihole/licenses/`.
 Renovate does not track these files and vulnerability scanners do not see them (KD-003). Advisories against DataTables have to
 be watched by hand.
 
-## Visible difference
+## Visible differences
 
-Measured in a browser: 1.13 keeps the `sorting` class on a sorted column header next to `sorting_asc`/`sorting_desc`, so the
-1.10 stylesheet draws the sorted column's arrow as faintly as an unsorted one (opacity 0.2 instead of 0.5 on the default
-themes).
+Measured in a browser, all six themes. Both come from running 1.13 JavaScript with the 1.10 stylesheet.
+
+- **Sorted column arrow is dimmer.** 1.13 keeps the `sorting` class on a sorted header next to `sorting_asc`/`sorting_desc`, so
+  rules for unsorted headers reach it: opacity 0.5 to 0.2 on the default themes, 1 to 0.6 on the high-contrast themes. In
+  `lcars` the arrow drops from 0.6 to 0.3, is smaller, and the outline triangle of unsorted columns shows above it.
+- **The processing box is empty.** 1.13 has no default "Processing..." text and draws an animation instead, which needs the
+  1.13 stylesheet. While a table loads, a blank box appears where the old one said "Processing...". Not fixed.
 
 ## When to delete this
 

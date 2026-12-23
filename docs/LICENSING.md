@@ -18,7 +18,7 @@ Recorded 2026-11-30, re-checked 2026-12-22, from the upstream trees at the pinne
 No source patch to FTL is carried. The web tree is shipped with one modification: `vendor/datatables/datatables.min.js` is
 replaced with DataTables 1.13.11 (unmodified package files, MIT), instead of upstream's 1.10.21 (UD-002). Only the JavaScript
 is replaced: `datatables.min.css` stays upstream's 1.10.21 stylesheet, because the Pi-hole themes are written for it and both
-advisories are in the JavaScript. The one visible difference measured is a dimmer arrow on the sorted column. Every other web
+advisories are in the JavaScript. The visible differences measured are a dimmer arrow on the sorted column and an empty processing box while a table loads. Every other web
 file is copied as upstream ships it. The replacement files, their provenance and the script that
 applies them are published in this repository (`vendor-overrides/datatables/`, `scripts/replace-datatables.sh`). The other files
 this repository adds (Dockerfile, `scripts/`, workflows) only build or describe the Work, and the packaging is licensed EUPL-1.2
