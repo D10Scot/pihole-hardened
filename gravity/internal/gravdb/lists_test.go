@@ -63,19 +63,25 @@ func TestListRowValidation(t *testing.T) {
 func TestMoreThanMaxLists(t *testing.T) {
 	dir := emptyDir(t)
 	mustSQL(t, filepath.Join(dir, "gravity.db"), `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c
-		WHERE i<1005) INSERT INTO adlist (id, address, number) SELECT i, 'https://l.example/'||i, 9 FROM c;`)
+		WHERE i<2005) INSERT INTO adlist (id, address, number) SELECT i, 'https://l.example/'||i, 9 FROM c;
+		UPDATE adlist SET address = 'no good' WHERE id = 1003;`)
 	d := newDB(t, dir)
 	u := built(t, d)
 	set, err := u.Lists(bg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(set.Lists) != MaxLists || set.Excess != 5 {
-		t.Fatalf("%d lists and %d excess, want %d and 5", len(set.Lists), set.Excess, MaxLists)
+	if len(set.Lists) != MaxLists || set.Excess != 1005 {
+		t.Fatalf("%d lists and %d excess, want %d and 1005", len(set.Lists), set.Excess, MaxLists)
+	}
+	// The caller keeps the cached copies of these. The row that fails the checks is not among them.
+	if len(set.Over) != 1004 || set.Over[0] != (List{ID: 1001, Kind: Block, Address: "https://l.example/1001"}) ||
+		set.Over[2].ID != 1004 || set.Over[1003].ID != 2005 || len(set.Rejected) != 0 {
+		t.Errorf("%d over the limit, rejected %v", len(set.Over), set.Rejected)
 	}
 	got := mustSQL(t, d.tempPath(), "SELECT count(*), min(id), max(number) FROM adlist WHERE status = 4;")
-	if got != "5|1001|0" {
-		t.Errorf("excess lists recorded as %q, want 5|1001|0", got)
+	if got != "1005|1001|0" {
+		t.Errorf("excess lists recorded as %q, want 1005|1001|0", got)
 	}
 }
 
