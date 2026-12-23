@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -56,16 +57,16 @@ func fetchFromTalkers(t *testing.T) {
 	c := e.client(func(cfg *Config) {
 		cfg.AllowHTTPHosts = []string{"lists.example"}
 		cfg.FallbackResolver = nil
-		// The delay lets the server's bytes be there before the request is.
-		cfg.Dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
-			conn, err := e.dial(ctx, a)
-			time.Sleep(10 * time.Millisecond)
-			return conn, err
-		}
 	})
-	for range 30 {
+	// The transport logs only if it reads the server's bytes before the request
+	// is registered. GotConn runs between the two, on the requesting goroutine,
+	// so a pause here decides the race; a pause in the dial hook does not.
+	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { time.Sleep(20 * time.Millisecond) },
+	})
+	for range 5 {
 		for _, u := range []string{"http://lists.example/", "https://other.example/"} {
-			if _, _, err := get(c, u); err == nil {
+			if _, err := c.Fetch(ctx, u, Validators{}, io.Discard, nil); err == nil {
 				t.Fatalf("%s: a server that speaks first was believed", u)
 			}
 		}
