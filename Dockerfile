@@ -65,7 +65,7 @@ RUN set -eux \
  && printf 'root:x:0:\npihole:x:65532:\n' > /out/ro/etc/group \
  && test -f /out/ro/var/www/html/admin/index.lp && test -d /out/ro/var/www/html/admin/vendor \
  && { test -z "$(find /out/ro/var/www/html/admin -name 'package*.json')" || { echo "web check: lint tooling package*.json would ship in the image" >&2; false; }; }
-# UD-002: replace upstream's vendored DataTables 1.10.21 with 1.13.11. This is the one change made to the web tree.
+# UD-002: replace upstream's vendored DataTables 1.10.21 JavaScript with 1.13.11. This is the one change made to the web tree.
 COPY scripts/replace-datatables.sh /usr/local/bin/replace-datatables
 COPY vendor-overrides/datatables/ /src/vendor-overrides/datatables/
 RUN set -eux \
@@ -75,7 +75,7 @@ RUN set -eux \
 COPY notices/ /out/doc/licenses/
 RUN set -eux \
  && sh /usr/local/bin/collect-notices /src/ftl /src/web /out/doc/licenses \
- && printf 'Corresponding source for this image (EUPL-1.2 Art. 5, GPL, LGPL):\n\npi-hole/FTL  %s  commit %s  https://github.com/pi-hole/FTL\npi-hole/web  %s  commit %s  https://github.com/pi-hole/web\nBuild recipe: https://github.com/D10Scot/pihole-hardened (Dockerfile, scripts/)\nNo source patch to FTL is applied. In pi-hole/web, two files are replaced: vendor/datatables/datatables.min.js and datatables.min.css\nare DataTables 1.13.11 (datatables.net and datatables.net-bs, MIT licence, unmodified minified files) instead of 1.10.21.\nThe files and their provenance are in vendor-overrides/datatables/ of the build recipe.\nSource of the statically linked libraries (versions in build-apk-packages.txt) is not bundled; it is offered in writing below.\n\n' \
+ && printf 'Corresponding source for this image (EUPL-1.2 Art. 5, GPL, LGPL):\n\npi-hole/FTL  %s  commit %s  https://github.com/pi-hole/FTL\npi-hole/web  %s  commit %s  https://github.com/pi-hole/web\nBuild recipe: https://github.com/D10Scot/pihole-hardened (Dockerfile, scripts/)\nNo source patch to FTL is applied. In pi-hole/web, one file is replaced: vendor/datatables/datatables.min.js is DataTables 1.13.11\n(datatables.net and datatables.net-bs, MIT licence, unmodified minified files) instead of 1.10.21. The stylesheet beside it\nis upstream 1.10.21, unchanged, because the Pi-hole themes are written for it. One visible difference was measured: the\narrow on the sorted column is dimmer. Files and provenance: vendor-overrides/datatables/ in the build recipe.\nSource of the statically linked libraries (versions in build-apk-packages.txt) is not bundled; it is offered in writing below.\n\n' \
       "${APP_VERSION}" "${APP_COMMIT}" "${WEB_VERSION}" "${WEB_COMMIT}" > /out/doc/SOURCE.txt \
  && cat /out/doc/licenses/WRITTEN-OFFER.txt >> /out/doc/SOURCE.txt \
  && apk list -I 2>/dev/null | sort > /out/doc/build-apk-packages.txt \
