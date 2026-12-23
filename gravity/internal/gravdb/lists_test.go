@@ -111,11 +111,11 @@ func TestAbpAndAllowlists(t *testing.T) {
 	d, u, block, allow := twoLists(t)
 	blockFile := listFile(t, "a.example\n||abp.example^\n0.0.0.0 hosts.example\n<b>\n")
 	allowFile := listFile(t, "good.example\n@@||abpallow.example^\n")
-	c, err := u.CheckList(bg, block, blockFile)
+	c, err := u.CheckList(bg, block, blockFile, 0)
 	if err != nil || c != (Counts{Exact: 2, ABP: 1, Invalid: 1}) {
 		t.Fatalf("CheckList = %+v, %v", c, err)
 	}
-	c, err = u.CheckList(bg, allow, allowFile)
+	c, err = u.CheckList(bg, allow, allowFile, 0)
 	if err != nil || c != (Counts{Exact: 1, ABP: 1}) {
 		t.Fatalf("CheckList of the allow list = %+v, %v", c, err)
 	}
@@ -191,17 +191,17 @@ func TestCheckListFailures(t *testing.T) {
 	self, _ := os.Executable()
 	u.db.runner.Binary = self
 	for _, mode := range []string{"crash", "silent"} {
-		if c, err := u.CheckList(bg, block, listFile(t, mode)); err == nil {
+		if c, err := u.CheckList(bg, block, listFile(t, mode), 0); err == nil {
 			t.Errorf("%s: CheckList returned %+v and no error", mode, c)
 		}
 	}
 	ctx, cancel := context.WithTimeout(bg, 300*time.Millisecond)
 	defer cancel()
-	if _, err := u.CheckList(ctx, block, listFile(t, "hang")); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := u.CheckList(ctx, block, listFile(t, "hang"), 0); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("hang: err = %v, want the deadline", err)
 	}
 	u.db.runner.Binary = real
-	if _, err := u.CheckList(bg, block, "/nonexistent"); err == nil {
+	if _, err := u.CheckList(bg, block, "/nonexistent", 0); err == nil {
 		t.Error("a missing file was accepted")
 	}
 }
@@ -215,7 +215,7 @@ func TestCheckListFlood(t *testing.T) {
 		lines = 3_000_000
 	}
 	file := listFile(t, strings.Repeat("!!bad!! x_!\n", lines)+strings.Repeat("$\n", lines)+"end.example\n")
-	c, err := u.CheckList(bg, block, file)
+	c, err := u.CheckList(bg, block, file, 0)
 	if err != nil || c.Exact != 1 || c.Invalid == 0 {
 		t.Fatalf("CheckList = %+v, %v", c, err)
 	}
@@ -235,14 +235,14 @@ func TestOversizedListFailsOnlyThatList(t *testing.T) {
 		fmt.Fprintf(&long, "%060d.example\n", i)
 		fmt.Fprintf(&many, "a%d.io\n", i)
 	}
-	if _, err := u.CheckList(bg, block, listFile(t, long.String())); !errors.Is(err, ErrTooManyNames) {
+	if _, err := u.CheckList(bg, block, listFile(t, long.String()), 0); !errors.Is(err, ErrTooManyNames) {
 		t.Errorf("200 names with a limit of 100: %v", err)
 	}
 	maxNames = MaxNames
-	if _, err := u.CheckList(bg, block, listFile(t, long.String())); !errors.Is(err, ErrDatabaseTooLarge) {
+	if _, err := u.CheckList(bg, block, listFile(t, long.String()), 0); !errors.Is(err, ErrDatabaseTooLarge) {
 		t.Errorf("large list: %v, want ErrDatabaseTooLarge", err)
 	}
-	if _, err := u.CheckList(bg, allow, listFile(t, "small.example\n")); err != nil {
+	if _, err := u.CheckList(bg, allow, listFile(t, "small.example\n"), 0); err != nil {
 		t.Errorf("the next list failed too: %v", err)
 	}
 }
@@ -256,12 +256,24 @@ func TestSizeEstimate(t *testing.T) {
 		names          int
 		want           error
 	}{
-		{0, g / 2, 0, nil}, {0, g/2 + 1, 0, ErrDatabaseTooLarge}, {g / 4, g / 4, 0, nil},
-		{g / 4, g / 4, 1, ErrDatabaseTooLarge}, {0, 0, MaxNames, nil}, {0, 0, MaxNames + 1, ErrTooManyNames},
+		// Bytes that no name accounts for cost nothing; 2^20 names of up to 261 bytes and their rows.
+		{0, g, 0, nil}, {g / 2, g, 0, nil}, {g/2 - 273<<20, g, 1 << 20, nil}, {g/2 - 273<<20 + 1, g, 1 << 20, ErrDatabaseTooLarge},
+		{g / 4, g/4 - 12<<20, 1 << 20, nil}, {g / 4, g/4 - 12<<20 + 1, 1 << 20, ErrDatabaseTooLarge}, {0, 0, MaxNames, nil}, {0, 0, MaxNames + 1, ErrTooManyNames},
 	} {
-		if err := fits(c.database, c.list, c.names); !errors.Is(err, c.want) {
+		if err := fits(c.database, c.list, c.names, 0); !errors.Is(err, c.want) {
 			t.Errorf("fits(%d, %d, %d) = %v, want %v", c.database, c.list, c.names, err, c.want)
 		}
+	}
+}
+
+// What is reserved for the lists still to come counts like the list itself.
+func TestReservedRoomCounts(t *testing.T) {
+	const g = 1 << 30
+	if err := fits(g/4, 100, 1, g/2-Estimate(100, 1)); err != nil {
+		t.Errorf("just fitting: %v", err)
+	}
+	if err := fits(g/4, 100, 1, g/2-Estimate(100, 1)+1); !errors.Is(err, ErrDatabaseTooLarge) {
+		t.Errorf("one byte over with the reservation: %v", err)
 	}
 }
 

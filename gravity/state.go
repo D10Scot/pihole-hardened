@@ -40,6 +40,25 @@ func (a *app) filled(ctx context.Context, s dbState) (bool, error) {
 	return out == "1", err
 }
 
+// successQuery tells an update that got something from the lists' servers from one that only reused the copies: both
+// write info.updated. Status 1 is updated and 2 unchanged.
+const successQuery = `SELECT NOT EXISTS (SELECT 1 FROM adlist WHERE enabled = 1)
+  OR EXISTS (SELECT 1 FROM adlist WHERE enabled = 1 AND status IN (1, 2));`
+
+// lastSuccess is when the database was last updated with success, for the scheduler and its health check. It is zero
+// if that cannot be told: no finished run, a time in the future, or a run that could download nothing.
+func (a *app) lastSuccess(ctx context.Context) (time.Time, error) {
+	s, err := a.state(ctx)
+	if err != nil || !s.ready() || s.updated.After(a.clock.Now()) {
+		return time.Time{}, err
+	}
+	out, err := a.queryDatabase(ctx, successQuery)
+	if err != nil || out != "1" {
+		return time.Time{}, err
+	}
+	return s.updated, nil
+}
+
 const stateQuery = `SELECT coalesce((SELECT value FROM info WHERE property = 'version'), 0),
   coalesce((SELECT value FROM info WHERE property = 'updated'), 0);`
 

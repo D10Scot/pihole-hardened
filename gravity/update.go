@@ -17,7 +17,9 @@ import (
 type updateOptions struct {
 	force          bool
 	run, downloads time.Duration
-	swapping       func(bool)
+	// list is the limit for one download.
+	list     time.Duration
+	swapping func(bool)
 }
 
 func (a *app) database() (*gravdb.DB, error) {
@@ -34,7 +36,7 @@ func (a *app) update(ctx context.Context, o updateOptions) (run.Report, error) {
 	if err != nil {
 		return run.Report{}, a.cannotStart(err)
 	}
-	client, err := a.downloader(ctx)
+	client, err := a.downloader(ctx, o.list)
 	if err != nil {
 		return run.Report{}, a.cannotStart(err)
 	}
@@ -45,7 +47,7 @@ func (a *app) update(ctx context.Context, o updateOptions) (run.Report, error) {
 		Out:       a.out,
 		Force:     o.force,
 		RunLimit:  o.run, DownloadLimit: o.downloads,
-		Swapping: o.swapping,
+		Swapping: o.swapping, CheckLimit: a.timing.check,
 	})
 }
 
@@ -63,11 +65,12 @@ func (a *app) openCache() (run.Cache, error) {
 	return c, nil
 }
 
-func (a *app) downloader(ctx context.Context) (*fetch.Client, error) {
+func (a *app) downloader(ctx context.Context, perList time.Duration) (*fetch.Client, error) {
 	client, err := fetch.New(fetch.Config{
 		Policy:           a.policy,
 		Resolver:         net.DefaultResolver,
 		FallbackResolver: a.fallbackResolver(ctx),
+		Limits:           fetch.Limits{ListTimeout: perList},
 		AllowHTTPHosts:   strings.Split(a.env("PIHOLE_GRAVITY_ALLOW_HTTP_HOSTS"), ","),
 	})
 	if err != nil {

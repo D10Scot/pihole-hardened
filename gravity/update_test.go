@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -102,6 +103,7 @@ func TestEmptyReplyKeepsCache(t *testing.T) { keepsCache(t, "# nothing here toda
 // that says so, and is the real one otherwise.
 func stubFTL(t *testing.T) (binary, report string) {
 	t.Helper()
+	withholdDescriptors(t)
 	dir := t.TempDir()
 	binary, report = filepath.Join(dir, "pihole-FTL"), filepath.Join(dir, "report")
 	script := `#!/bin/sh
@@ -127,6 +129,21 @@ exec ` + realFTL() + ` "$@"
 		t.Fatal(err)
 	}
 	return binary, report
+}
+
+// withholdDescriptors keeps what this process was handed from the ones it starts, so that whatever runs the tests
+// cannot add to the descriptors the stub counts.
+func withholdDescriptors(t *testing.T) {
+	t.Helper()
+	open, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range open {
+		if fd, err := strconv.Atoi(entry.Name()); err == nil && fd > 2 {
+			syscall.CloseOnExec(fd)
+		}
+	}
 }
 
 func TestParserCrashFailsOnlyThatList(t *testing.T) {
@@ -427,6 +444,9 @@ func TestTimeBudgets(t *testing.T) {
 		"wait for prepare":     {got.prepareWait, 60 * time.Second},
 		"prepare's lock wait":  {got.lockWait, 5 * time.Second},
 		"shutdown":             {got.stopWait, 5 * time.Second},
+		"a list, button":       {got.buttonList, 2 * time.Minute},
+		"a list, background":   {got.backgroundList, 5 * time.Minute},
+		"one check":            {got.check, time.Minute},
 	} {
 		if c[0] != c[1] {
 			t.Errorf("%s is %s, want %s", name, c[0], c[1])

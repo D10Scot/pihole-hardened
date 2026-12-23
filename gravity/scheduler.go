@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/D10Scot/pihole-hardened/gravity/internal/gravdb"
+	"github.com/D10Scot/pihole-hardened/gravity/internal/run"
 )
 
 const (
@@ -37,12 +38,29 @@ func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d
 // errNothingDownloaded makes a run without a single download one to retry, although it completed.
 var errNothingDownloaded = errors.New("no list could be downloaded")
 
+// errCopyUnused makes a run that lost a list, although it has a copy of it, one to retry.
+var errCopyUnused = errors.New("the cached copy of a list could not be used")
+
+// incomplete is why a run that completed should still be tried again, or nil.
+func incomplete(r run.Report) error {
+	switch {
+	case r.NothingDownloaded():
+		return errNothingDownloaded
+	case r.Unused > 0:
+		return errCopyUnused
+	}
+	return nil
+}
+
 // retrying tells whoever reads the log that another attempt will be made, and when. The run before it may have ended
 // with the success line: err is nil or errNothingDownloaded if all it failed at was downloading.
 func (a *app) retrying(err error, wait time.Duration) {
 	why := "The update failed"
-	if err == nil || errors.Is(err, errNothingDownloaded) {
+	switch {
+	case errors.Is(err, errNothingDownloaded):
 		why = "No list could be downloaded"
+	case errors.Is(err, errCopyUnused):
+		why = "The cached copy of a list could not be used"
 	}
 	a.out.Line("  [✗] %s. Trying again in %s, at %s", why, wait, a.clock.Now().Add(wait).UTC().Format("15:04:05 UTC"))
 }
@@ -119,21 +137,14 @@ func (a *app) scheduler() int {
 	defer cancel()
 	ignoreBrokenPipe()
 
-	state, err := a.state(ctx)
+	lastSuccess, err := a.lastSuccess(ctx)
 	if err != nil {
 		a.out.Line("  [i] %v", err)
 	}
-	// An update time on an empty database is from a run that downloaded nothing, which is no success.
-	lastSuccess := state.updated
-	if state.ready() {
-		if filled, err := a.filled(ctx, state); err != nil || !filled {
-			lastSuccess = time.Time{}
-		}
-	}
 	health := a.newHealth(lastSuccess)
+	// Without the file only the health check suffers. Updating goes on.
 	if err := a.saveHealth(health); err != nil {
-		a.out.Line("  [✗] Could not write the scheduler's state: %v", err)
-		return 1
+		a.out.Line("  [i] Could not write the scheduler's state: %v", err)
 	}
 	var swapping atomic.Bool
 	schedule{
@@ -157,10 +168,11 @@ func (a *app) scheduler() int {
 				}
 			}()
 			report, err := a.update(ctx, updateOptions{
-				run: a.timing.backgroundRun, downloads: a.timing.backgroundDownloads, swapping: swapping.Store,
+				run: a.timing.backgroundRun, downloads: a.timing.backgroundDownloads, list: a.timing.backgroundList,
+				swapping: swapping.Store,
 			})
-			if err == nil && report.NothingDownloaded() {
-				return errNothingDownloaded
+			if err == nil {
+				return incomplete(report)
 			}
 			return err
 		},

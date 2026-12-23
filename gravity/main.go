@@ -33,11 +33,15 @@ type app struct {
 	policy   fetch.Policy
 	clock    clock
 	timing   timing
+	// uid is the user the program runs as.
+	uid func() int
 }
 
 type timing struct {
 	// The time budgets of one run, by who started it: the button, or the scheduler and first run.
 	buttonRun, buttonDownloads, backgroundRun, backgroundDownloads time.Duration
+	// The limit for one list's download, and the parser's for one check of it.
+	buttonList, backgroundList, check time.Duration
 	// prepareWait is how long start waits for prepare, and lockWait how long prepare waits for the lock.
 	prepareWait, lockWait time.Duration
 	// stopWait is how long a shutdown waits for work to stop.
@@ -60,9 +64,11 @@ func production() *app {
 		environ:  os.Environ(),
 		policy:   fetch.ProductionPolicy(fetch.InterfaceAddrs),
 		clock:    systemClock{},
+		uid:      os.Geteuid,
 		timing: timing{
 			buttonRun: 10 * time.Minute, buttonDownloads: 8 * time.Minute,
 			backgroundRun: 30 * time.Minute, backgroundDownloads: 25 * time.Minute,
+			buttonList: 2 * time.Minute, backgroundList: 5 * time.Minute, check: time.Minute,
 			prepareWait: 60 * time.Second, lockWait: 5 * time.Second,
 			stopWait: 5 * time.Second,
 		},
@@ -80,25 +86,48 @@ func (a *app) main(args []string) (code int) {
 		command = args[0]
 	}
 	if command == "start" {
+		// Whatever follows the image's name arrives here. It does not reach FTL.
+		if len(args) > 1 {
+			a.out.Line("  [i] The arguments after the image name are ignored: %s", strings.Join(args[1:], " "))
+		}
 		return a.start()
 	}
 	defer a.recovered(&code)
+	if command == "scheduler-health" && len(args) == 1 {
+		return a.health()
+	}
+	update := a.updateCommand(args)
+	if update == nil {
+		a.out.Line("  [✗] 'pihole %s' is not supported by this image", strings.Join(strings.Fields(strings.Join(args, " ")), " "))
+		return 1
+	}
+	// These write into the volume, which the FTL process can write too: a link planted there would lead root anywhere.
+	if a.uid() == 0 {
+		a.out.Line("  [✗] Refusing to update the gravity database as root: run this as UID 65532, the image's user")
+		return 1
+	}
+	return update()
+}
+
+// updateCommand is the command that args name among those that write the database, or nil.
+func (a *app) updateCommand(args []string) func() int {
+	command := ""
+	if len(args) > 0 {
+		command = args[0]
+	}
 	switch {
 	case command == "-g" || command == "updateGravity":
 		if force, ok := forceFlag(args[1:]); ok {
-			return a.button(force)
+			return func() int { return a.button(force) }
 		}
 	case len(args) == 1 && command == "scheduler":
-		return a.scheduler()
-	case len(args) == 1 && command == "scheduler-health":
-		return a.health()
+		return a.scheduler
 	case len(args) == 1 && command == "prepare":
-		return a.prepare()
+		return a.prepare
 	case len(args) == 1 && command == "first-run":
-		return a.firstRun()
+		return a.firstRun
 	}
-	a.out.Line("  [✗] 'pihole %s' is not supported by this image", strings.Join(strings.Fields(strings.Join(args, " ")), " "))
-	return 1
+	return nil
 }
 
 // recovered turns a panic into one line and a failure.
@@ -125,7 +154,7 @@ func (a *app) button(force bool) int {
 	signal.Ignore(syscall.SIGTERM)
 	ignoreBrokenPipe()
 	_, err := a.update(context.Background(), updateOptions{
-		force: force, run: a.timing.buttonRun, downloads: a.timing.buttonDownloads,
+		force: force, run: a.timing.buttonRun, downloads: a.timing.buttonDownloads, list: a.timing.buttonList,
 	})
 	if err != nil {
 		return 1

@@ -28,10 +28,15 @@ type Database interface {
 type Rebuild interface {
 	Build(context.Context) error
 	Restored() *gravdb.Restore
+	// Skipped are the backups Build passed over, also when it then failed.
+	Skipped() []gravdb.SkippedBackup
+	// Recreated reports that Build put a new database in the place of an empty file.
+	Recreated() bool
 	Lists(context.Context) (gravdb.ListSet, error)
-	// OverLimit are the enabled lists that Lists left out for being over gravdb.MaxLists, as far as they are known.
-	OverLimit(gravdb.ListSet) []gravdb.List
-	CheckList(context.Context, gravdb.List, string) (gravdb.Counts, error)
+	// CheckList also holds the file against the size limit, less what is reserved for other lists.
+	// Numbers is how many names the old database had from each list, where it says.
+	Numbers(context.Context) (map[int32]int, error)
+	CheckList(ctx context.Context, l gravdb.List, file string, reserved int64) (gravdb.Counts, error)
 	Parse(context.Context, gravdb.List, string, gravdb.Status, bool) (string, error)
 	Failed(context.Context, gravdb.List) error
 	Finish(context.Context) error
@@ -44,7 +49,7 @@ type Rebuild interface {
 type Cache interface {
 	Load(id int64, address string) (cache.Entry, error)
 	NewTemp(id int64) (*os.File, error)
-	Store(id int64, address, tempPath, etag, lastModified string) error
+	Store(id int64, address, tempPath, etag, lastModified string, names int) error
 	Prune(enabled map[int64]string) error
 	RemoveUnfinished() error
 }
@@ -81,7 +86,6 @@ func (g gravity) Recover(ctx context.Context, l Lock) (Rebuild, error) {
 
 type rebuild struct{ *gravdb.Update }
 
-// gravdb only counts these lists so far.
-func (r rebuild) OverLimit(gravdb.ListSet) []gravdb.List { return nil }
-
-func (r rebuild) Restored() *gravdb.Restore { return r.Update.Restored }
+func (r rebuild) Restored() *gravdb.Restore       { return r.Update.Restored }
+func (r rebuild) Skipped() []gravdb.SkippedBackup { return r.Update.Skipped }
+func (r rebuild) Recreated() bool                 { return r.Update.Recreated }

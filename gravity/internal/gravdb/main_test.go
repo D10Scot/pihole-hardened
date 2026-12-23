@@ -191,7 +191,7 @@ func ingest(u *Update, content string) error {
 		if err := os.WriteFile(file, []byte(body), 0o640); err != nil {
 			return err
 		}
-		if _, err := u.CheckList(bg, l, file); err != nil {
+		if _, err := u.CheckList(bg, l, file, 0); err != nil {
 			return err
 		}
 		if _, err := u.Parse(bg, l, file, StatusUpdated, false); err != nil {

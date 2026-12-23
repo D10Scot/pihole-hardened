@@ -52,6 +52,17 @@ type metadata struct {
 	ETag          string `json:"etag,omitempty"`
 	LastModified  string `json:"last_modified,omitempty"`
 	ContentSHA256 string `json:"content_sha256"`
+	// Names is how many names the parser accepted from the content. It is read leniently: a damaged one must not
+	// lose the copy.
+	Names json.RawMessage `json:"names,omitempty"`
+}
+
+// counted reads a recorded name count. ok is false if there is none that can be true.
+func counted(raw json.RawMessage) (names int, ok bool) {
+	if json.Unmarshal(raw, &names) != nil || names < 0 || string(raw) == "null" {
+		return 0, false
+	}
+	return names, true
 }
 
 // Entry is a verified copy.
@@ -62,6 +73,9 @@ type Entry struct {
 	Imported     bool
 	etag         string
 	lastModified string
+	// Names is how many names the parser accepted when the copy was stored, if Counted.
+	Names   int
+	Counted bool
 }
 
 // Validators returns what a conditional request should send. Forcing an update
@@ -171,7 +185,9 @@ func (c *Cache) loadOwn(id int64, address string) (Entry, bool) {
 	if err != nil || h != m.ContentSHA256 {
 		return Entry{}, false
 	}
-	return Entry{Path: c.contentPath(id), SHA256: h, etag: m.ETag, lastModified: m.LastModified}, true
+	e := Entry{Path: c.contentPath(id), SHA256: h, etag: m.ETag, lastModified: m.LastModified}
+	e.Names, e.Counted = counted(m.Names)
+	return e, true
 }
 
 // NewTemp creates the file a download is written to. The caller closes it and
@@ -187,7 +203,7 @@ func (c *Cache) NewTemp(id int64) (*os.File, error) {
 // files for that id. Both files are on disk before either is renamed, which
 // leaves the two renames as the only window in which a crash gives hashes that
 // do not match; Load treats that as no copy.
-func (c *Cache) Store(id int64, address, tempPath, etag, lastModified string) error {
+func (c *Cache) Store(id int64, address, tempPath, etag, lastModified string, names int) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
@@ -200,7 +216,8 @@ func (c *Cache) Store(id int64, address, tempPath, etag, lastModified string) er
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(metadata{AddressSHA256: sum(address), ETag: etag, LastModified: lastModified, ContentSHA256: h})
+	data, err := json.Marshal(metadata{AddressSHA256: sum(address), ETag: etag, LastModified: lastModified,
+		ContentSHA256: h, Names: json.RawMessage(strconv.Itoa(names))})
 	if err != nil {
 		return err
 	}
