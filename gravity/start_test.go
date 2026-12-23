@@ -74,7 +74,7 @@ func TestStartAlwaysExecsFTL(t *testing.T) {
 			},
 		},
 		"the lock is taken": {
-			arrange: func(f *fixture) { f.create(); hold(f) },
+			arrange: func(f *fixture) { f.create(); unsettle(f); hold(f) },
 			config:  testConfig{LockWait: 200 * time.Millisecond},
 			printed: "already running",
 		},
@@ -141,6 +141,14 @@ func hold(f *fixture) (release func()) {
 	return release
 }
 
+// unsettle leaves a journal beside the database, so that prepare has a reason to wait for whoever holds the lock.
+func unsettle(f *fixture) {
+	f.t.Helper()
+	if err := os.WriteFile(f.db()+"-journal", []byte("left over"), 0o640); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // blockSignal blocks a signal on this thread, which a child started from it inherits.
 func blockSignal(t *testing.T, sig syscall.Signal) {
 	t.Helper()
@@ -194,6 +202,7 @@ func TestSIGHUPDuringStart(t *testing.T) {
 	stub, report := stubFTL(t)
 	f.a.ftl = stub
 	f.create()
+	unsettle(f)
 	release := hold(f)
 	p := f.command(testConfig{LockWait: time.Minute}, "start").start(t)
 	t.Cleanup(func() { killAll(filepath.Dir(stub)); killAll(f.a.dir) })
@@ -301,6 +310,7 @@ func TestFirstRunWaitsForPrepare(t *testing.T) {
 	f.create()
 	f.body("/l", "a.example\n")
 	f.lists(listRow{id: 1, path: "/l"})
+	unsettle(f)
 	hold(f)
 	p := f.command(testConfig{PrepareWait: 100 * time.Millisecond, LockWait: time.Minute}, "start").start(t)
 	t.Cleanup(func() { killAll(filepath.Dir(stub)); killAll(f.a.dir) })
@@ -319,6 +329,7 @@ func TestSIGTERMBeforeExec(t *testing.T) {
 	stub, report := stubFTL(t)
 	f.a.ftl = stub
 	f.create()
+	unsettle(f)
 	hold(f)
 	p := f.command(testConfig{LockWait: time.Minute}, "start").start(t)
 	until(t, "prepare to be running", 30*time.Second, func() bool { return len(processes(f.a.dir)) >= 2 })

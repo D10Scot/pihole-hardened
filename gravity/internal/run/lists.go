@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 
@@ -93,11 +94,8 @@ func (u *update) download(ctx, downloads context.Context, l gravdb.List, have ca
 
 func (u *update) unchanged(ctx context.Context, l gravdb.List, have cached) error {
 	u.out.Line("  [✓] Status: No changes detected")
-	if _, ok, err := u.check(ctx, l, have.Path); err != nil || !ok {
-		if err != nil {
-			return err
-		}
-		return u.nothing(ctx, l)
+	if _, err := u.checkCopy(ctx, l, have.Path); err != nil {
+		return err
 	}
 	u.report.Downloaded++
 	return u.parseCopy(ctx, l, have.Path, gravdb.StatusUnchanged)
@@ -113,7 +111,10 @@ func (u *update) parseCopy(ctx context.Context, l gravdb.List, file string, stat
 // check runs the parser over a file without the database. A file that fails is not used; only the run being stopped
 // is an error.
 func (u *update) check(ctx context.Context, l gravdb.List, file string) (gravdb.Counts, bool, error) {
-	counts, err := u.rebuild.CheckList(ctx, l, file)
+	limit, cancel := limited(ctx, u.cfg.CheckLimit)
+	defer cancel()
+	counts, err := u.rebuild.CheckList(limit, l, file)
+	// Only the run's own end stops the run; a check that used up its time fails the list.
 	if ctx.Err() != nil {
 		return counts, false, fmt.Errorf("the run was stopped: %w", ctx.Err())
 	}
@@ -122,6 +123,28 @@ func (u *update) check(ctx context.Context, l gravdb.List, file string) (gravdb.
 		return counts, false, nil
 	}
 	return counts, true, nil
+}
+
+var errCopyFailsParser = errors.New("the cached copy of a list failed the parser twice. It was deleted and the old " +
+	"database kept; the next run downloads the list again")
+
+// checkCopy checks a cached copy before it is used. It passed this check when it was stored, so a failure is likely to
+// be a passing one, such as a lack of memory, and is tried once more. A second failure removes the copy and ends the
+// run: going on would drop the list's domains, and keeping the copy would stop every later run here.
+func (u *update) checkCopy(ctx context.Context, l gravdb.List, file string) (gravdb.Counts, error) {
+	counts, ok, err := u.check(ctx, l, file)
+	if err == nil && !ok {
+		u.out.Line("  [i] Checking the cached copy once more")
+		counts, ok, err = u.check(ctx, l, file)
+	}
+	if err != nil || ok {
+		return counts, err
+	}
+	// Without its file the cache has no copy of this list any more.
+	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return counts, fmt.Errorf("removing a cached copy that the parser cannot read: %w", err)
+	}
+	return counts, errCopyFailsParser
 }
 
 // modified is a new body: check it, parse it into the new database, and only then let it replace the copy.
@@ -136,11 +159,11 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 	}
 	// An empty reply must not push out a copy that still has names.
 	if counts.Names() == 0 && have.ok {
-		old, ok, err := u.check(ctx, l, have.Path)
+		old, err := u.checkCopy(ctx, l, have.Path)
 		if err != nil {
 			return err
 		}
-		if ok && old.Names() > 0 {
+		if old.Names() > 0 {
 			u.out.Line("  [i] Received a list without any domain")
 			return u.useCopy(ctx, l, have.Path)
 		}
@@ -164,16 +187,13 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 
 // fallBack is a failed download: use the copy if it passes the parser, else the list has nothing.
 func (u *update) fallBack(ctx context.Context, l gravdb.List, have cached) error {
-	if have.ok {
-		_, ok, err := u.check(ctx, l, have.Path)
-		if err != nil {
-			return err
-		}
-		if ok {
-			return u.useCopy(ctx, l, have.Path)
-		}
+	if !have.ok {
+		return u.nothing(ctx, l)
 	}
-	return u.nothing(ctx, l)
+	if _, err := u.checkCopy(ctx, l, have.Path); err != nil {
+		return err
+	}
+	return u.useCopy(ctx, l, have.Path)
 }
 
 func (u *update) useCopy(ctx context.Context, l gravdb.List, file string) error {

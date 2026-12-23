@@ -33,7 +33,16 @@ type testConfig struct {
 	PrepareWait, LockWait    time.Duration
 	PanicInStart             bool
 	PanicInPrepare           bool
+	PanicInScheduler         bool
+	// Root leaves the program to ask who it is: the tests of the image build run as root, which it refuses.
+	Root bool
+	// Complain has prepare write to stderr, as a crash of it would.
+	Complain   bool
+	ButtonList time.Duration
 }
+
+// anyUser stands for the image's user.
+func anyUser() int { return 65532 }
 
 func TestMain(m *testing.M) {
 	if encoded := os.Getenv(appConfig); encoded != "" {
@@ -67,7 +76,19 @@ func actAsProgram(encoded string) int {
 	if c.LockWait != 0 {
 		a.timing.lockWait = c.LockWait
 	}
+	if c.ButtonList != 0 {
+		a.timing.buttonList = c.ButtonList
+	}
+	if !c.Root {
+		a.uid = anyUser
+	}
 	args := os.Args[1:]
+	if c.PanicInScheduler && args[0] == "scheduler" {
+		a.sql = panicFS{}
+	}
+	if c.Complain && args[0] == "prepare" {
+		fmt.Fprintln(os.Stderr, "a complaint on stderr")
+	}
 	if c.PanicInStart && args[0] == "start" {
 		a.clock = panicClock{}
 	}
@@ -139,7 +160,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(f.server.Close)
 	a := production()
 	a.dir, a.stateDir, a.ftl, a.policy = t.TempDir(), t.TempDir(), realFTL(), loopbackOnly
-	a.stdout, a.out = f.out, run.NewPrinter(f.out)
+	a.stdout, a.out, a.uid = f.out, run.NewPrinter(f.out), anyUser
 	a.environ = []string{} // not the test runner's
 	f.a = a
 	f.setenv("PIHOLE_GRAVITY_ALLOW_HTTP_HOSTS", "127.0.0.1")

@@ -26,7 +26,9 @@ func (a *app) firstRun() int {
 			return 0
 		}
 		// The lock is taken and released inside, so that the button works between attempts.
-		report, err := a.update(ctx, updateOptions{run: a.timing.backgroundRun, downloads: a.timing.backgroundDownloads})
+		report, err := a.update(ctx, updateOptions{
+			run: a.timing.backgroundRun, downloads: a.timing.backgroundDownloads, list: a.timing.backgroundList,
+		})
 		switch {
 		case errors.Is(err, errUnsupportedPath):
 			return 1

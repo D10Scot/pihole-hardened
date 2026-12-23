@@ -119,21 +119,14 @@ func (a *app) scheduler() int {
 	defer cancel()
 	ignoreBrokenPipe()
 
-	state, err := a.state(ctx)
+	lastSuccess, err := a.lastSuccess(ctx)
 	if err != nil {
 		a.out.Line("  [i] %v", err)
 	}
-	// An update time on an empty database is from a run that downloaded nothing, which is no success.
-	lastSuccess := state.updated
-	if state.ready() {
-		if filled, err := a.filled(ctx, state); err != nil || !filled {
-			lastSuccess = time.Time{}
-		}
-	}
 	health := a.newHealth(lastSuccess)
+	// Without the file only the health check suffers. Updating goes on.
 	if err := a.saveHealth(health); err != nil {
-		a.out.Line("  [✗] Could not write the scheduler's state: %v", err)
-		return 1
+		a.out.Line("  [i] Could not write the scheduler's state: %v", err)
 	}
 	var swapping atomic.Bool
 	schedule{
@@ -157,7 +150,8 @@ func (a *app) scheduler() int {
 				}
 			}()
 			report, err := a.update(ctx, updateOptions{
-				run: a.timing.backgroundRun, downloads: a.timing.backgroundDownloads, swapping: swapping.Store,
+				run: a.timing.backgroundRun, downloads: a.timing.backgroundDownloads, list: a.timing.backgroundList,
+				swapping: swapping.Store,
 			})
 			if err == nil && report.NothingDownloaded() {
 				return errNothingDownloaded

@@ -30,6 +30,8 @@ type world struct {
 	restore *gravdb.Restore
 	skipped []gravdb.SkippedBackup
 	fresh   bool
+	// slow is a content whose check does not end before its context does.
+	slow string
 	// Errors by step name: "build", "lists", "finish", "swap", "parse 1", "failed 1", "store 1", "newtemp 1".
 	errs map[string]error
 	// bodies and fetchErrs are by address; cached holds the copies by list id.
@@ -100,12 +102,19 @@ func (w *world) Totals(context.Context) (gravdb.Totals, error) {
 func (w *world) Swap(context.Context) (gravdb.SwapResult, error) {
 	return gravdb.SwapResult{Held: 12 * time.Millisecond, Warnings: w.warnings}, w.did("swap")
 }
-func (w *world) CheckList(_ context.Context, l gravdb.List, file string) (gravdb.Counts, error) {
+func (w *world) CheckList(ctx context.Context, l gravdb.List, file string) (gravdb.Counts, error) {
 	content, err := os.ReadFile(file)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	_ = w.did("check %d %q", l.ID, content)
+	if w.slow != "" && string(content) == w.slow {
+		select {
+		case <-ctx.Done():
+			return gravdb.Counts{}, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
 	if w.check != nil {
 		return w.check(string(content))
 	}
@@ -252,19 +261,93 @@ func TestEveryListEndsInParseOrFailed(t *testing.T) {
 	}
 }
 
-// A cached copy must itself pass the parser; one that does not is treated as absent.
-func TestCachedCopyMustPassTheParser(t *testing.T) {
-	w := newWorld(t, "a:fails")
-	w.fetchErrs["a:fails"] = errors.New("no")
-	w.copyOf(1, "crash", "h")
-	w.check = func(string) (gravdb.Counts, error) { return gravdb.Counts{}, errors.New("parser died") }
-	if _, err := w.update(); err != nil {
-		t.Fatal(err)
+// A cached copy passed the parser when it was stored. One failure is tried again; a second removes the copy and ends
+// the run with the old database kept, on every path that uses a copy. A stop of the run removes nothing.
+func TestCachedCopyIsCheckedTwice(t *testing.T) {
+	paths := map[string]func(*world){
+		"failed download": func(w *world) { w.fetchErrs["a:1"] = errors.New("no") },
+		"unchanged":       func(w *world) { w.results["a:1"] = fetch.Result{Status: fetch.NotModified} },
+		"empty reply":     func(w *world) { w.bodies["a:1"] = "# nothing\n" },
 	}
-	if got := w.matching("parse"); len(got) != 0 {
-		t.Errorf("a cached copy that fails checkList was parsed: %q", got)
+	for name, arrange := range paths {
+		for _, failures := range []int{1, 2} {
+			w := newWorld(t, "a:1")
+			w.copyOf(1, "old.example\n", "h")
+			arrange(w)
+			left := failures
+			w.check = func(content string) (gravdb.Counts, error) {
+				if content == "old.example\n" && left > 0 {
+					left--
+					return gravdb.Counts{}, errors.New("parser died")
+				}
+				return gravdb.Counts{Exact: strings.Count(content, ".example")}, nil
+			}
+			_, err := w.update()
+			_, statErr := os.Stat(w.cached[1].Path)
+			switch {
+			case failures == 1:
+				if err != nil || statErr != nil {
+					t.Errorf("%s, one failure: run %v, copy %v\n%s", name, err, statErr, w.out.String())
+				}
+				w.index("swap")
+			default:
+				if err == nil || !os.IsNotExist(statErr) {
+					t.Errorf("%s, two failures: run %v, copy %v\n%s", name, err, statErr, w.out.String())
+				}
+				if got := slices.Concat(w.matching("swap"), w.matching("failed")); len(got) != 0 {
+					t.Errorf("%s, two failures: the list was dropped or the database swapped: %q", name, got)
+				}
+			}
+		}
+	}
+}
+
+func TestStopDuringACheckKeepsTheCopy(t *testing.T) {
+	for _, during := range []int{1, 2} {
+		w := newWorld(t, "a:1")
+		w.copyOf(1, "old.example\n", "h")
+		w.fetchErrs["a:1"] = errors.New("no")
+		ctx, cancel := context.WithCancel(context.Background())
+		n := 0
+		w.check = func(string) (gravdb.Counts, error) {
+			if n++; n == during {
+				cancel()
+			}
+			return gravdb.Counts{}, errors.New("killed")
+		}
+		if _, err := Update(ctx, w.config()); !errors.Is(err, context.Canceled) {
+			t.Errorf("check %d: %v", during, err)
+		}
+		if _, err := os.Stat(w.cached[1].Path); err != nil {
+			t.Errorf("stopped during check %d, the copy is gone: %v", during, err)
+		}
+	}
+}
+
+// Each check has its own time, and one that uses it up fails that list, not the run.
+func TestSlowCheckFailsOnlyThatList(t *testing.T) {
+	w := newWorld(t, "a:slow", "b:2")
+	w.slow = "new1.example\n"
+	cfg := w.config()
+	cfg.CheckLimit = 50 * time.Millisecond
+	report, err := Update(context.Background(), cfg)
+	if err != nil || report.Failed != 1 || report.Downloaded != 1 {
+		t.Fatalf("report %+v, %v\n%s", report, err, w.out.String())
 	}
 	w.index("failed 1")
+	w.index("parse 2")
+}
+
+func TestUnchangedListsCountAsDownloaded(t *testing.T) {
+	w := newWorld(t, "a:1", "b:2")
+	for i, address := range []string{"a:1", "b:2"} {
+		w.copyOf(int64(i+1), "old.example\n", "h")
+		w.results[address] = fetch.Result{Status: fetch.NotModified}
+	}
+	report, err := w.update()
+	if err != nil || report.Downloaded != 2 || report.NothingDownloaded() {
+		t.Errorf("report %+v, %v: an update with nothing new would be retried for ever", report, err)
+	}
 }
 
 func TestParseErrorAbortsTheRun(t *testing.T) {

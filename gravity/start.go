@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -21,8 +22,9 @@ func (a *app) start() int {
 	runtime.LockOSThread()
 	// As PID 1 the kernel would otherwise discard a SIGTERM or, with Go's handler, this process would die from it at
 	// any point. A SIGHUP, which reloads FTL, must not end the container just because FTL is not there yet.
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+	// A context, so that the stop is still there after whatever was interrupted by it.
+	stop, release := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer release()
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 
 	if a.beforeFTL(stop) {
@@ -36,35 +38,26 @@ func (a *app) start() int {
 
 // beforeFTL does what precedes the exec and reports whether a stop was requested meanwhile. A panic in it is printed
 // and goes no further.
-func (a *app) beforeFTL(stop <-chan os.Signal) (stopped bool) {
+func (a *app) beforeFTL(stop context.Context) (stopped bool) {
 	var code int
 	defer a.recovered(&code)
 
 	if a.waitForPrepare(stop) {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), configTimeout)
+	ctx, cancel := context.WithTimeout(stop, configTimeout)
 	defer cancel()
-	if err := a.recordDatabasePath(ctx); err != nil {
+	if err := a.recordDatabasePath(ctx); err != nil && stop.Err() == nil {
 		a.out.Line("  [i] Could not record files.gravity: %v", err)
 	}
 	// Before the last look for a stop, so that it is not started for a container that is going away.
-	if pending(stop) {
+	if stop.Err() != nil {
 		return true
 	}
 	if err := a.child("first-run").Start(); err != nil {
 		a.out.Line("  [✗] Could not start the first update: %v", err)
 	}
-	return pending(stop)
-}
-
-func pending(stop <-chan os.Signal) bool {
-	select {
-	case <-stop:
-		return true
-	default:
-		return false
-	}
+	return stop.Err() != nil
 }
 
 // child is this program again. Its output goes straight to the container's log: a pipe would lose its reader at the
@@ -79,7 +72,7 @@ func (a *app) child(command string) *exec.Cmd {
 
 // waitForPrepare runs prepare and waits for it. One that takes too long is left running, to finish as a child of FTL:
 // killing it would only make the same work start again.
-func (a *app) waitForPrepare(stop <-chan os.Signal) (stopped bool) {
+func (a *app) waitForPrepare(stop context.Context) (stopped bool) {
 	cmd := a.child("prepare")
 	if err := cmd.Start(); err != nil {
 		a.out.Line("  [✗] Could not prepare the gravity database: %v", err)
@@ -94,7 +87,7 @@ func (a *app) waitForPrepare(stop <-chan os.Signal) (stopped bool) {
 		}
 	case <-a.clock.After(a.timing.prepareWait):
 		a.out.Line("  [i] Still preparing the gravity database, starting FTL meanwhile")
-	case <-stop:
+	case <-stop.Done():
 		// Give it a moment: ending this process kills it, which the database survives but a migration would repeat.
 		select {
 		case <-done:
@@ -131,7 +124,11 @@ func (a *app) prepareDatabase(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	lock, err := a.lockWithin(db, a.timing.lockWait)
+	lock, err := a.lockToPrepare(ctx, db)
+	if errors.Is(err, errNothingToPrepare) {
+		a.out.Line("  [i] Another gravity run is at work on a database that is ready, not waiting for it")
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -165,14 +162,33 @@ func (a *app) prepareDatabase(ctx context.Context) (err error) {
 	return nil
 }
 
-// lockWithin waits a short time for the lock.
-func (a *app) lockWithin(db *gravdb.DB, wait time.Duration) (*gravdb.Lock, error) {
-	deadline := a.clock.Now().Add(wait)
-	for {
-		lock, err := db.Lock()
-		if !errors.Is(err, gravdb.ErrBusy) || !a.clock.Now().Before(deadline) {
-			return lock, err
-		}
-		<-a.clock.After(100 * time.Millisecond)
+var errNothingToPrepare = errors.New("the database is in use and ready")
+
+// lockToPrepare waits a short time for the lock, and not at all if whoever holds it works on a database that FTL can
+// start on: the scheduler may hold it for half an hour, and DNS must not come up late because of that.
+func (a *app) lockToPrepare(ctx context.Context, db *gravdb.DB) (*gravdb.Lock, error) {
+	lock, err := db.Lock()
+	if errors.Is(err, gravdb.ErrBusy) && a.usableAsIs(ctx) {
+		return nil, errNothingToPrepare
 	}
+	deadline := a.clock.Now().Add(a.timing.lockWait)
+	for errors.Is(err, gravdb.ErrBusy) && a.clock.Now().Before(deadline) {
+		<-a.clock.After(100 * time.Millisecond)
+		lock, err = db.Lock()
+	}
+	return lock, err
+}
+
+// usableAsIs is a database with nothing left to recover and of the current version. The journals are looked for first,
+// so that SQLite does not open such a file without the lock, and it is not kept waiting for one that is locked.
+func (a *app) usableAsIs(ctx context.Context) bool {
+	for _, suffix := range []string{"-journal", "-wal"} {
+		if _, err := os.Lstat(a.gravityDB() + suffix); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	state, err := a.state(ctx)
+	return err == nil && state.version == gravdb.SchemaVersion
 }

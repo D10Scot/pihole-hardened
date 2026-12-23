@@ -75,11 +75,15 @@ func (a *app) checkHealth() (string, error) {
 	if bootErr != nil || startErr != nil || boot != h.Boot || start != h.PIDStart {
 		return "", errors.New("the scheduler that wrote the state is not running")
 	}
-	now := a.clock.Now()
-	if h.LastSuccess > 0 && now.Sub(time.Unix(h.LastSuccess, 0)) < healthySuccess {
+	// A time in the future is from a clock that was wrong, and would count for as long as it stays ahead.
+	within := func(at int64, limit time.Duration) bool {
+		age := a.clock.Now().Sub(time.Unix(at, 0))
+		return age >= 0 && age < limit
+	}
+	if h.LastSuccess > 0 && within(h.LastSuccess, healthySuccess) {
 		return "last successful update " + time.Unix(h.LastSuccess, 0).UTC().Format(time.RFC3339), nil
 	}
-	if now.Sub(time.Unix(h.Started, 0)) < healthyStart {
+	if within(h.Started, healthyStart) {
 		return "started less than an hour ago", nil
 	}
 	return "", errors.New("no successful update in 8 days")

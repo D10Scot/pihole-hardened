@@ -23,6 +23,8 @@ type Config struct {
 	Force bool
 	// RunLimit bounds the whole run and DownloadLimit, within it, the downloads. Zero means no limit.
 	RunLimit, DownloadLimit time.Duration
+	// CheckLimit bounds one run of the parser over a list's file. Zero means no limit.
+	CheckLimit time.Duration
 	// Swapping, if set, is told when the swap starts and ends. A shutdown waits for it.
 	Swapping func(bool)
 }
