@@ -11,6 +11,9 @@ import (
 var ErrNewerSchema = errors.New("the gravity database is newer than this version of Pi-hole understands; " +
 	"nothing was changed")
 
+// errNoVersion is a version that is not a positive number.
+var errNoVersion = errors.New("the database has no usable schema version")
+
 const versionQuery = "SELECT value FROM info WHERE property = 'version';"
 
 func (d *DB) version(ctx context.Context, lock *Lock, path string) (int, error) {
@@ -20,7 +23,7 @@ func (d *DB) version(ctx context.Context, lock *Lock, path string) (int, error) 
 	}
 	v, err := strconv.Atoi(out)
 	if err != nil || v < 1 {
-		return 0, fmt.Errorf("%s has no usable schema version", path)
+		return 0, fmt.Errorf("%w: %s", errNoVersion, path)
 	}
 	return v, nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -309,20 +310,244 @@ func TestDamagedSwapTakesTheLock(t *testing.T) {
 	}
 }
 
-// When neither script can copy a readable file, the newest backup is used and the file is kept (R05).
+// When neither script can copy a sound file it is kept: a backup would silently undo the user's edits (R05).
 func TestBothScriptsFailing(t *testing.T) {
 	dir := userDir(t)
 	oneBackup(t, dir, 1, userData)
 	d := newDB(t, dir)
 	mustSQL(t, d.Path(), "ALTER TABLE client ADD COLUMN surprise TEXT;")
-	before := readFile(t, d.Path())
+	if err := refused(t, dir); !errors.Is(err, ErrCopyFailed) {
+		t.Errorf("err = %v, want ErrCopyFailed", err)
+	}
+}
+
+// TestTruncatedLiveIsRestored (R10): SQLite cannot even lock such a file, and neither can FTL.
+func TestTruncatedLiveIsRestored(t *testing.T) {
+	dir := userDir(t)
+	oneBackup(t, dir, 1, userData)
+	d := newDB(t, dir)
+	info, _ := os.Stat(d.Path())
+	if err := os.Truncate(d.Path(), info.Size()/2/4096*4096); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := trySQL(d.Path(), "BEGIN IMMEDIATE;"); err == nil {
+		t.Fatalf("the fixture can be locked: %s", out)
+	}
+	truncated := readFile(t, d.Path())
 	u := mustUpdate(t, d)
-	if u.Damaged || u.Restored == nil || u.Restored.Number != 1 {
-		t.Fatalf("Damaged=%v Restored=%+v", u.Damaged, u.Restored)
+	if u.Restored == nil || mustSQL(t, d.Path(), "PRAGMA integrity_check;") != "ok" {
+		t.Fatalf("not restored: %+v", u.Restored)
 	}
-	if readFile(t, d.Path()+".damaged") != before {
-		t.Error("the replaced database was not kept")
+	if readFile(t, d.Path()+".damaged") != truncated {
+		t.Error("the truncated file was not kept")
 	}
+}
+
+// Nothing holds a lock on an empty file, so a journal that turns up beside it has to be cleared at the rename.
+func TestJournalBesideEmptyLiveAtSwap(t *testing.T) {
+	dir := userDir(t)
+	oneBackup(t, dir, 1, userData)
+	d := newDB(t, dir)
+	writeFile(t, d.Path(), "")
+	u := finished(t, d)
+	d.afterResync = func() { writeFile(t, d.Path()+"-journal", "late journal") }
+	if _, err := u.Swap(bg); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := filepath.Glob(d.Path() + ".orphan-*-journal")
+	if present(d.Path()+"-journal") || len(kept) != 1 {
+		t.Errorf("a journal was left beside the restored database, kept aside: %v", kept)
+	}
+}
+
+// The session inherits the run lock like every child, so that no second run starts while it can still hold the
+// database.
+func TestSessionHoldsRunLock(t *testing.T) {
+	d := newDB(t, userDir(t))
+	u := finished(t, d)
+	lockFile, holders := d.path("gravity.lock"), 0
+	d.afterLock = func() {
+		links, _ := filepath.Glob("/proc/[0-9]*/fd/*")
+		for _, link := range links {
+			if target, _ := os.Readlink(link); target == lockFile &&
+				!strings.HasPrefix(link, fmt.Sprintf("/proc/%d/", os.Getpid())) {
+				holders++
+			}
+		}
+	}
+	if _, err := u.Swap(bg); err != nil {
+		t.Fatal(err)
+	}
+	if holders == 0 {
+		t.Error("the lock session does not hold the run lock")
+	}
+}
+
+// TestWriterBeforeLock (R10): what commits while Swap waits for the lock must be in the new database.
+func TestWriterBeforeLock(t *testing.T) {
+	d := newDB(t, userDir(t))
+	u := finished(t, d)
+	writer, err := ftl.Runner{Binary: ftlBinary}.StartSession(d.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.Send(".bail on\nBEGIN IMMEDIATE;\nINSERT INTO domainlist (type, domain) VALUES (1, 'late.example');\n" +
+		".print held\n")
+	if err := writer.Expect(bg, "held"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(700 * time.Millisecond)
+		writer.Send("COMMIT;\n")
+		writer.Close()
+	}()
+	_, err = u.Swap(bg)
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mustSQL(t, d.Path(), "SELECT count(*) FROM domainlist WHERE domain = 'late.example';") != "1" {
+		t.Error("an acknowledged edit was lost: was the resync run before the lock was held?")
+	}
+}
+
+// TestFinishedJournalIsRemoved (R10): a journal SQLite has finished with must not stop every update.
+func TestFinishedJournalIsRemoved(t *testing.T) {
+	for name, journal := range map[string]string{"empty": "", "zeroed header": "\x00\x00\x00old"} {
+		t.Run(name, func(t *testing.T) {
+			d := newDB(t, userDir(t))
+			u := finished(t, d)
+			writeFile(t, d.Path()+"-journal", journal)
+			if _, err := u.Swap(bg); err != nil {
+				t.Fatal(err)
+			}
+			if present(d.Path() + "-journal") {
+				t.Error("the journal is still there")
+			}
+		})
+	}
+}
+
+func TestOtherJournalsStay(t *testing.T) {
+	for name, put := range map[string]func(*testing.T, *DB){
+		"with content": func(t *testing.T, d *DB) { writeFile(t, d.Path()+"-journal", "not finished") },
+		"symbolic link": func(t *testing.T, d *DB) {
+			writeFile(t, d.path("elsewhere"), "")
+			if err := os.Symlink(d.path("elsewhere"), d.Path()+"-journal"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDB(t, userDir(t))
+			u := finished(t, d)
+			check := unchanged(t, d)
+			d.afterLock = func() { put(t, d) }
+			if _, err := u.Swap(bg); err == nil || !strings.Contains(err.Error(), "-journal exists") {
+				t.Errorf("Swap = %v", err)
+			}
+			if !present(d.Path() + "-journal") {
+				t.Error("the journal was removed")
+			}
+			os.Remove(d.Path() + "-journal")
+			check()
+		})
+	}
+}
+
+// Without the lock a journal may belong to a transaction that is about to start, so it stays.
+func TestJournalStaysWithoutTheLock(t *testing.T) {
+	shortWaits(t)
+	d := newDB(t, userDir(t))
+	u := finished(t, d)
+	defer holdLock(t, d.Path(), "BEGIN IMMEDIATE;")()
+	writeFile(t, d.Path()+"-journal", "")
+	if _, err := u.Swap(bg); err == nil {
+		t.Fatal("Swap went ahead beside another writer")
+	}
+	if !present(d.Path() + "-journal") {
+		t.Error("a journal was removed without holding the lock")
+	}
+}
+
+func TestWALModeIsNamed(t *testing.T) {
+	d := newDB(t, userDir(t))
+	mustSQL(t, d.Path(), "PRAGMA journal_mode=WAL;")
+	_, _, err := update(d, listContent)
+	if err == nil || !strings.Contains(err.Error(), "write-ahead log mode") {
+		t.Errorf("err = %v, want the cause named", err)
+	}
+}
+
+func TestSymlinkedDatabaseSaysWhatToDo(t *testing.T) {
+	d := newDB(t, t.TempDir())
+	target := filepath.Join(t.TempDir(), "real.db")
+	mustSQL(t, target, script(t, "gravity.db.sql"))
+	if err := os.Symlink(target, d.Path()); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := update(d, listContent)
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") || !strings.Contains(err.Error(), "mount") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+const forever = "\nSELECT count(*) FROM (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c) SELECT i FROM c);\n"
+
+// TestHangingChildIsKilled (R14): a child that hangs while the live file is locked must not keep writers out.
+func TestHangingChildIsKilled(t *testing.T) {
+	if lockedTimeout != time.Minute {
+		t.Errorf("lockedTimeout = %v, want a minute", lockedTimeout)
+	}
+	old := lockedTimeout
+	lockedTimeout = time.Second
+	defer func() { lockedTimeout = old }()
+	within := func(t *testing.T, what func() error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(bg, 20*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- what() }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v, want the deadline", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("the hanging child was not killed")
+		}
+	}
+	t.Run("resync under the swap lock", func(t *testing.T) {
+		d := newDB(t, userDir(t))
+		u := finished(t, d)
+		check := unchanged(t, d)
+		d.resyncScript = "ATTACH DATABASE '/etc/pihole/gravity.db' AS OLD;" + forever
+		within(t, func() error { _, err := u.Swap(bg); return err })
+		check()
+		mustSQL(t, d.Path(), "INSERT INTO domainlist (type, domain) VALUES (1, 'after.example');")
+	})
+	t.Run("migration", func(t *testing.T) {
+		dir := t.TempDir()
+		atVersion(t, filepath.Join(dir, "gravity.db"), 19)
+		d := newDB(t, dir)
+		d.migrations[19] = "BEGIN IMMEDIATE;" + forever
+		u, err := d.Recover(bg, lockDB(t, d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		within(t, func() error { return u.Build(bg) })
+	})
+	t.Run("copy", func(t *testing.T) {
+		d := newDB(t, userDir(t))
+		d.copyScript = "ATTACH DATABASE '/etc/pihole/gravity.db' AS OLD;" + forever
+		u, err := d.Recover(bg, lockDB(t, d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		within(t, func() error { return u.Build(bg) })
+	})
 }
 
 // --- kill at every step ---------------------------------------------------------

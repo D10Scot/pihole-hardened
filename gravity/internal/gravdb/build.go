@@ -19,6 +19,16 @@ const cleanupTimeout = 2 * time.Minute
 // ErrNoUsableDatabase means that neither the live file nor any backup could be copied. The live file is kept.
 var ErrNoUsableDatabase = errors.New("the gravity database cannot be copied and no backup is usable; it was kept as it is")
 
+// ErrCopyFailed is a readable, sound live database that neither of upstream's scripts can copy. It is kept: its lists
+// still block, and a backup would silently undo the user's edits.
+var ErrCopyFailed = errors.New("the gravity database could not be copied; it was kept as it is")
+
+// SkippedBackup is a backup that could not be used.
+type SkippedBackup struct {
+	Number int
+	Err    error
+}
+
 // Restore says which backup the new database came from.
 type Restore struct {
 	Number int
@@ -42,21 +52,19 @@ UPDATE client SET date_added = coalesce(date_added, cast(strftime('%s', 'now') a
 COMMIT;
 `
 
-// Build migrates the live database, makes the temporary database from it (or from a backup) and stages that copy as
-// the next backup.
+// Build migrates the live database, makes the temporary database from it (or, if it is damaged, from a backup) and
+// stages that copy as the next backup.
 func (u *Update) Build(ctx context.Context) error {
 	if err := u.prepareLive(ctx); err != nil {
 		return err
 	}
-	copied := false
 	if !u.Damaged {
-		var err error
-		if copied, err = u.copyLive(ctx); err != nil {
+		if err := u.copyLive(ctx); err != nil {
 			return err
 		}
 	}
-	if !copied {
-		if err := u.restore(ctx); err != nil {
+	if u.Damaged {
+		if err := u.restoreOrRecreate(ctx); err != nil {
 			return err
 		}
 	}
@@ -80,43 +88,62 @@ func (u *Update) prepareLive(ctx context.Context) error {
 			err = fmt.Errorf("repairing the database: %w", err)
 		}
 	}
-	if err != nil && !u.damagedBy(err) {
-		return err
+	if err != nil && isDamage(err) {
+		return u.suspect(ctx, err)
 	}
-	return nil
+	return err
 }
 
-// copyLive builds the temporary database from the live file. It reports false, without an error, when only a backup
-// can help.
-func (u *Update) copyLive(ctx context.Context) (bool, error) {
+// copyLive builds the temporary database from the live file. It returns nil when it did, or when it found the file to
+// be damaged, which sets Damaged.
+func (u *Update) copyLive(ctx context.Context) error {
 	d := u.db
-	copyErr := u.fill(ctx, d.copyScript, d.Path())
-	if copyErr == nil {
-		return true, nil
+	err := u.fillRetrying(ctx, d.copyScript, d.Path())
+	if err == nil {
+		return nil
 	}
-	if mustStop(copyErr) {
-		return false, fmt.Errorf("copying %s: %w", d.Path(), copyErr)
+	if mustStop(err) {
+		return fmt.Errorf("copying %s: %w", d.Path(), err)
 	}
-	clean, err := u.integrity(ctx, d.Path())
-	if err != nil {
-		return false, err
+	clean, checkErr := u.confirmClean(ctx)
+	if checkErr != nil {
+		return checkErr
 	}
 	if !clean {
 		u.Damaged = true
-		return false, nil
+		return nil
 	}
 	// The file is sound, so the copy failed on its content: a row referring to a group that is gone, for one. The
 	// resync script runs without foreign keys and takes such rows over unchanged. quick_check would not do here, it
 	// passes on damaged indexes.
-	err = u.fill(ctx, d.resyncScript, d.Path())
-	if err == nil {
-		return true, nil
+	switch err := u.fillRetrying(ctx, d.resyncScript, d.Path()); {
+	case err == nil:
+		return nil
+	case mustStop(err):
+		return fmt.Errorf("copying %s: %w", d.Path(), err)
+	default:
+		return fmt.Errorf("%w: %w", ErrCopyFailed, err)
 	}
-	if mustStop(err) {
-		return false, fmt.Errorf("copying %s: %w", d.Path(), err)
+}
+
+// An edit through the API can make a script fail with BUSY at once, without waiting: SQLite does that rather than risk
+// a deadlock when a transaction that has been reading wants to write.
+const copyAttempts = 5
+
+var copyPause = 500 * time.Millisecond
+
+func (u *Update) fillRetrying(ctx context.Context, script, source string) error {
+	for attempt := 1; ; attempt++ {
+		err := u.fill(ctx, script, source)
+		if ftl.KindOf(err) != ftl.KindBusy || attempt == copyAttempts {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(copyPause):
+		}
 	}
-	u.damagedBy(err)
-	return false, nil
 }
 
 // fill makes a new temporary database from the template and runs one of upstream's scripts on it against source.
@@ -138,19 +165,28 @@ func (u *Update) fill(ctx context.Context, script, source string) error {
 	if err := d.matchOwner(d.tempPath()); err != nil {
 		return err
 	}
+	if source == d.Path() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, lockedTimeout)
+		defer cancel()
+	}
 	return d.script(ctx, u.lock, d.tempPath(), script)
 }
 
-// matchOwner gives the new file the live file's mode and, where we are allowed to, its owner.
+// matchOwner gives the new file the live file's mode, and its owner: the directory's when we are root, else the live
+// file's where we are allowed to.
 func (d *DB) matchOwner(path string) error {
 	info, err := os.Lstat(d.Path())
 	if err != nil {
 		return err
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && os.Geteuid() != 0 {
 		if err := os.Chown(path, int(st.Uid), int(st.Gid)); err != nil && !errors.Is(err, fs.ErrPermission) {
 			return err
 		}
+	}
+	if err := d.own(path); err != nil {
+		return err
 	}
 	return os.Chmod(path, info.Mode().Perm()|0o600)
 }
@@ -179,18 +215,54 @@ func mustStop(err error) bool {
 	return exit.Code < 0 || exit.Kind.Transient()
 }
 
-// restore builds the temporary database from the newest backup that is sound.
+// restoreOrRecreate replaces a damaged file by the newest usable backup. An empty file without one holds nothing, so
+// it is treated as missing and a new database takes its place at once; the run then goes on from that.
+func (u *Update) restoreOrRecreate(ctx context.Context) error {
+	err := u.restore(ctx)
+	if !errors.Is(err, ErrNoUsableDatabase) {
+		return err
+	}
+	d := u.db
+	info, statErr := d.liveInfo()
+	if statErr != nil || info.Size() != 0 {
+		return err
+	}
+	// Keeping super-journals: the empty file's journal has just been set aside and may refer to one.
+	if err := d.removeTemp(true); err != nil {
+		return err
+	}
+	if err := d.buildDefault(ctx, u.lock); err != nil {
+		return err
+	}
+	if _, err := d.publishNew(true); err != nil {
+		return err
+	}
+	u.Damaged, u.Recreated = false, true
+	if err := u.copyLive(ctx); err != nil {
+		return err
+	}
+	if u.Damaged {
+		return fmt.Errorf("%w: the one just created is damaged too", ErrNoUsableDatabase)
+	}
+	return nil
+}
+
+// restore builds the temporary database from the newest backup that is sound. A backup that cannot be used is noted
+// and the next one tried.
 func (u *Update) restore(ctx context.Context) error {
 	for n := 1; n <= backupCount; n++ {
 		info, err := regularFile(u.db.backupPath(n))
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		ok, err := u.restoreFrom(ctx, n)
-		if err != nil {
-			return err
+		if err == nil {
+			err = u.restoreFrom(ctx, n)
+			if err != nil && endsSearch(ctx, err) {
+				return fmt.Errorf("restoring backup %d: %w", n, err)
+			}
 		}
-		if !ok {
+		if err != nil {
+			u.Skipped = append(u.Skipped, SkippedBackup{Number: n, Err: err})
 			continue
 		}
 		u.Restored = &Restore{Number: n, Time: info.ModTime()}
@@ -199,8 +271,36 @@ func (u *Update) restore(ctx context.Context) error {
 	return ErrNoUsableDatabase
 }
 
+var errUnsound = errors.New("the backup fails the integrity check")
+
+// writing marks a failure of a step that writes, where an I/O error is not about the backup.
+type writing struct{ err error }
+
+func (w writing) Error() string { return w.err.Error() }
+func (w writing) Unwrap() error { return w.err }
+
+// endsSearch reports a failure that says nothing about one backup: a full disk, a write error, a lock, or the end of
+// the run. Older backups hold older settings, so they are only tried for faults of the newer one.
+func endsSearch(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return true
+	}
+	var exit *ftl.ExitError
+	if errors.As(err, &exit) {
+		var write writing
+		return exit.Code < 0 || (exit.Kind == ftl.KindIO && errors.As(err, &write)) ||
+			(exit.Kind.Transient() && exit.Kind != ftl.KindIO)
+	}
+	var read readError
+	switch {
+	case errors.As(err, &read), errors.Is(err, errUnsound), errors.Is(err, ErrNewerSchema), errors.Is(err, errNoVersion):
+		return false
+	}
+	return true
+}
+
 // restoreFrom works on a private copy, because migrating and copying both write to their source.
-func (u *Update) restoreFrom(ctx context.Context, n int) (bool, error) {
+func (u *Update) restoreFrom(ctx context.Context, n int) error {
 	d := u.db
 	// Outside the temporary database's names: fill deletes those.
 	private := d.restorePath()
@@ -210,36 +310,27 @@ func (u *Update) restoreFrom(ctx context.Context, n int) (bool, error) {
 		}
 	}()
 	if err := copyFile(d.backupPath(n), private); err != nil {
-		return false, fmt.Errorf("copying backup %d: %w", n, err)
+		return err
 	}
 	clean, err := u.integrity(ctx, private)
-	if err != nil || !clean {
-		return false, abortOnly(err)
+	if err != nil {
+		return err
+	}
+	if !clean {
+		return errUnsound
 	}
 	if err := d.migrate(ctx, u.lock, private); err != nil {
-		return false, abortOnly(err)
+		return writing{err}
 	}
 	if err := d.script(ctx, u.lock, private, repairs); err != nil {
-		return false, abortOnly(err)
+		return writing{err}
 	}
 	err = u.fill(ctx, d.copyScript, private)
 	if err != nil && !mustStop(err) {
 		err = u.fill(ctx, d.resyncScript, private) // as for the live file
 	}
 	if err != nil {
-		return false, abortOnly(err)
-	}
-	return true, nil
-}
-
-// abortOnly passes on a failure that would hit every backup alike; anything else is about this backup.
-func abortOnly(err error) error {
-	var exit *ftl.ExitError
-	if errors.As(err, &exit) && mustStop(err) {
-		return err
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
+		return writing{err}
 	}
 	return nil
 }

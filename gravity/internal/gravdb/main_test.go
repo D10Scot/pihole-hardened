@@ -23,6 +23,7 @@ var (
 
 // TestMain fails, never skips, when an input is missing: a skipped test here would pass an untested updater.
 func TestMain(m *testing.M) {
+	actAsChildKiller()
 	if actAsFTL() {
 		return
 	}
@@ -157,11 +158,12 @@ func ingest(u *Update, content string) error {
 	}
 	for _, l := range set.Lists {
 		file := filepath.Join(u.db.dir, fmt.Sprintf("list.%d", l.ID))
-		if err := os.WriteFile(file, []byte(content), 0o640); err != nil {
-			return err
-		}
+		body := content
 		if l.Kind == Allow {
-			content = "allow.example\n"
+			body = "allow.example\n"
+		}
+		if err := os.WriteFile(file, []byte(body), 0o640); err != nil {
+			return err
 		}
 		if _, err := u.CheckList(bg, l, file); err != nil {
 			return err

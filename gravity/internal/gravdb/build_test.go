@@ -18,6 +18,8 @@ func TestCopyDoesNotWriteLiveFile(t *testing.T) {
 	dir := userDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	mustSQL(t, live, orphanData)
+	mustSQL(t, live, `PRAGMA foreign_keys=OFF; INSERT INTO adlist_by_group VALUES (998, 0);
+		INSERT INTO client_by_group VALUES (999, 0);`)
 	d := newDB(t, dir)
 	u, err := d.Recover(bg, lockDB(t, d))
 	if err != nil {
@@ -26,7 +28,9 @@ func TestCopyDoesNotWriteLiveFile(t *testing.T) {
 	if err := u.prepareLive(bg); err != nil {
 		t.Fatal(err)
 	}
-	if got := mustSQL(t, live, countOrphans); got != "0" {
+	const others = `SELECT count(*) FROM adlist_by_group WHERE adlist_id = 998;
+		SELECT count(*) FROM client_by_group WHERE client_id = 999;`
+	if got := mustSQL(t, live, countOrphans+others); got != "0\n0\n0" {
 		t.Errorf("orphans left after R04: %s", got)
 	}
 
@@ -178,17 +182,273 @@ func TestNoBackupKeepsLive(t *testing.T) {
 	}
 }
 
-// TestUnknownFailureAborts: what SQLite does not call damage is never treated as damage.
+// TestUnknownFailureAborts: what is not shown to be damage is never treated as damage.
 func TestUnknownFailureAborts(t *testing.T) {
-	dir := t.TempDir()
-	live := writeFile(t, filepath.Join(dir, "gravity.db"), "")
-	oneBackup(t, dir, 1, userData)
-	_, u, err := update(newDB(t, dir), listContent)
-	if err == nil || u.Damaged || u.Restored != nil {
-		t.Fatalf("err=%v Damaged=%v Restored=%v, want a plain failure", err, u.Damaged, u.Restored)
+	for name, sql := range map[string]string{
+		"version that is not a number": "UPDATE info SET value = 'x' WHERE property = 'version';",
+		"a trigger that refuses": `PRAGMA foreign_keys=OFF; INSERT INTO client_by_group VALUES (999, 0);
+			CREATE TRIGGER no BEFORE DELETE ON client_by_group BEGIN SELECT RAISE(ABORT, 'no'); END;`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := userDir(t)
+			oneBackup(t, dir, 1, userData)
+			mustSQL(t, filepath.Join(dir, "gravity.db"), sql)
+			refused(t, dir)
+		})
 	}
-	if readFile(t, live) != "" {
-		t.Error("the live file was changed")
+}
+
+// refused runs an update that has to fail while leaving the live file alone.
+func refused(t *testing.T, dir string) error {
+	t.Helper()
+	live := filepath.Join(dir, "gravity.db")
+	before := readFile(t, live)
+	_, u, err := update(newDB(t, dir), listContent)
+	if err == nil || (u != nil && (u.Damaged || u.Restored != nil)) {
+		t.Fatalf("err=%v, update=%+v, want a plain failure", err, u)
+	}
+	if readFile(t, live) != before || present(live+".damaged") {
+		t.Error("the live file was changed or replaced")
+	}
+	return err
+}
+
+// A trigger can raise the very words SQLite uses for corruption. The integrity check does not believe it.
+func TestTriggerFakingCorruptionAborts(t *testing.T) {
+	dir := userDir(t)
+	oneBackup(t, dir, 1, "INSERT INTO domainlist (type, domain) VALUES (1, 'stale.example');")
+	mustSQL(t, filepath.Join(dir, "gravity.db"), `PRAGMA foreign_keys=OFF; INSERT INTO client_by_group VALUES (999, 0);
+		CREATE TRIGGER evil BEFORE DELETE ON client_by_group
+		BEGIN SELECT RAISE(ABORT, 'database disk image is malformed'); END;`)
+	if err := refused(t, dir); !strings.Contains(err.Error(), "passes the integrity check") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A lock met while confirming damage says nothing about the file: abort.
+func TestBusySuspectAborts(t *testing.T) {
+	shortWaits(t)
+	d := newDB(t, userDir(t))
+	u, err := d.Recover(bg, lockDB(t, d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holdLock(t, d.Path(), "BEGIN EXCLUSIVE;")()
+	err = u.suspect(bg, errors.New("database disk image is malformed"))
+	if ftl.KindOf(err) != ftl.KindBusy || u.Damaged {
+		t.Errorf("err=%v Damaged=%v, want busy and undamaged", err, u.Damaged)
+	}
+}
+
+// A backup that is not a file is passed over like any other unusable one.
+func TestBackupThatIsNoFileIsSkipped(t *testing.T) {
+	dir, live := twoBackups(t)
+	first := filepath.Join(dir, "gravity_backups", "gravity.db.1")
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(first, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	u := mustUpdate(t, newDB(t, dir))
+	if got := mustSQL(t, live, newerMarker); got != "from2.example" || len(u.Skipped) != 1 {
+		t.Errorf("restored %q, skipped %+v", got, u.Skipped)
+	}
+}
+
+// The same when it is SQLite that meets the full disk, or cannot write.
+func TestFullDiskSeenBySQLiteEndsTheSearch(t *testing.T) {
+	for _, errno := range []string{"ENOSPC", "EIO"} {
+		t.Run(errno, func(t *testing.T) {
+			dir, live := twoBackups(t)
+			before := readFile(t, live)
+			// musl writes with pwritev2.
+			ok, out := underStrace(t, dir, filepath.Join(dir, "gravity.db_temp"), "pwrite64,pwritev2", errno)
+			if ok || !strings.Contains(out, "restoring backup 1") || readFile(t, live) != before {
+				t.Errorf("ok=%v, want the run to stop at backup 1: %s", ok, out)
+			}
+		})
+	}
+}
+
+// TestNoSchemaVersionIsDamage (R02): asked of the schema, not read from an error text.
+func TestNoSchemaVersionIsDamage(t *testing.T) {
+	for name, sql := range map[string]string{
+		"no info table":  "DROP TABLE info;",
+		"no version row": "DELETE FROM info WHERE property = 'version';",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := userDir(t)
+			oneBackup(t, dir, 1, userData)
+			mustSQL(t, filepath.Join(dir, "gravity.db"), sql)
+			u := mustUpdate(t, newDB(t, dir))
+			if !u.Damaged || u.Restored == nil {
+				t.Errorf("Damaged=%v Restored=%v", u.Damaged, u.Restored)
+			}
+		})
+	}
+}
+
+// TestEmptyLiveIsRestored (R02, R10): journal set aside before SQLite sees the file, no session on it, no empty
+// gravity.db.damaged.
+func TestEmptyLiveIsRestored(t *testing.T) {
+	dir := userDir(t)
+	oneBackup(t, dir, 1, userData)
+	d := newDB(t, dir)
+	writeFile(t, d.Path(), "")
+	writeFile(t, d.Path()+"-journal", "old journal content")
+	writeFile(t, d.Path()+".damaged", "an earlier damaged database")
+	d.afterLock = func() { t.Error("the lock session was opened on an empty file") }
+	u := mustUpdate(t, d)
+	if !u.Damaged || u.Restored == nil || u.Recreated {
+		t.Errorf("Damaged=%v Restored=%v Recreated=%v", u.Damaged, u.Restored, u.Recreated)
+	}
+	kept, _ := filepath.Glob(d.Path() + ".orphan-*-journal")
+	if len(kept) != 1 || readFile(t, kept[0]) != "old journal content" {
+		t.Errorf("the journal of the empty file was not set aside: %v", kept)
+	}
+	if readFile(t, d.Path()+".damaged") != "an earlier damaged database" {
+		t.Error("an empty file replaced the earlier damaged database")
+	}
+	if mustSQL(t, d.Path(), "SELECT domain FROM domainlist WHERE type = 1;") != "denied.example" {
+		t.Error("the backup did not arrive")
+	}
+}
+
+// Without a usable backup an empty file is treated as missing (R20), even when no list can be downloaded.
+func TestEmptyLiveWithoutBackupIsRecreated(t *testing.T) {
+	for name, content := range map[string]string{"lists work": listContent, "lists fail": ""} {
+		t.Run(name, func(t *testing.T) {
+			d := newDB(t, t.TempDir())
+			writeFile(t, d.Path(), "")
+			_, u, err := update(d, content)
+			if err != nil || !u.Recreated || u.Damaged {
+				t.Fatalf("err=%v update=%+v", err, u)
+			}
+			if got := mustSQL(t, d.Path(), created); got != complete {
+				t.Errorf("new database:\n%s", got)
+			}
+		})
+	}
+}
+
+// underStrace runs a whole update in a helper with one fault injected on one file.
+func underStrace(t *testing.T, dir, file, syscalls, errno string) (bool, string) {
+	t.Helper()
+	return traced(t, helperCommand("run", dir, straceBinary, "-f", "-o", os.DevNull, "-P", file,
+		"-e", "trace="+syscalls, "-e", "inject="+syscalls+":error="+errno))
+}
+
+// A failing disk looks like corruption to SQLite; if the file cannot be read, nothing is replaced. SQLite reads with
+// pread64, so only our own reading is made to fail here.
+func TestUnreadableSuspectAborts(t *testing.T) {
+	dir := userDir(t)
+	oneBackup(t, dir, 1, userData)
+	live := filepath.Join(dir, "gravity.db")
+	damageHeader(t, live)
+	before := readFile(t, live)
+	ok, out := underStrace(t, dir, live, "read", "EIO")
+	if ok || !strings.Contains(out, "cannot be read") || readFile(t, live) != before {
+		t.Errorf("ok=%v, want the run to stop and keep the file: %s", ok, out)
+	}
+}
+
+const newerMarker = "SELECT domain FROM domainlist WHERE domain LIKE 'from%';"
+
+func twoBackups(t *testing.T) (dir, live string) {
+	t.Helper()
+	dir = userDir(t)
+	oneBackup(t, dir, 1, "INSERT INTO domainlist (type, domain) VALUES (1, 'from1.example');")
+	oneBackup(t, dir, 2, "INSERT INTO domainlist (type, domain) VALUES (1, 'from2.example');")
+	live = filepath.Join(dir, "gravity.db")
+	damageHeader(t, live)
+	return dir, live
+}
+
+// TestUnreadableBackupIsSkipped (R05).
+func TestUnreadableBackupIsSkipped(t *testing.T) {
+	dir, live := twoBackups(t)
+	if ok, out := underStrace(t, dir, filepath.Join(dir, "gravity_backups", "gravity.db.1"), "read", "EIO"); !ok {
+		t.Fatalf("one unreadable backup blocked the older one: %s", out)
+	}
+	if got := mustSQL(t, live, newerMarker); got != "from2.example" {
+		t.Errorf("restored %q, want backup 2", got)
+	}
+}
+
+// A full disk is no fault of the backup: stop, rather than fall back to older settings.
+func TestFullDiskEndsTheSearch(t *testing.T) {
+	for _, errno := range []string{"ENOSPC", "EDQUOT", "EIO"} {
+		t.Run(errno, func(t *testing.T) {
+			dir, live := twoBackups(t)
+			before := readFile(t, live)
+			ok, out := underStrace(t, dir, filepath.Join(dir, "gravity.db.restore"), "write", errno)
+			if ok || !strings.Contains(out, "restoring backup 1") || readFile(t, live) != before {
+				t.Errorf("ok=%v, want the run to stop at backup 1: %s", ok, out)
+			}
+		})
+	}
+}
+
+// damageIndex makes an index disagree with its table, which only the full integrity check looks at.
+func damageIndex(t *testing.T, path string) {
+	t.Helper()
+	mustSQL(t, path, `CREATE TABLE junk (a, b); CREATE INDEX junk_i ON junk (a); INSERT INTO junk VALUES (1, 2);
+.dbconfig defensive off
+PRAGMA writable_schema=ON;
+UPDATE sqlite_schema SET sql = 'CREATE INDEX junk_i ON junk (b)' WHERE name = 'junk_i';`)
+	quick := mustSQL(t, path, "PRAGMA quick_check;")
+	full, _ := trySQL(path, "PRAGMA integrity_check;")
+	if quick != "ok" || full == "ok" {
+		t.Fatalf("the fixture no longer separates the checks: quick %q, full %q", quick, full)
+	}
+}
+
+// TestIndexDamageIsDamage (R05): quick_check would call this file sound and resync it.
+func TestIndexDamageIsDamage(t *testing.T) {
+	dir := userDir(t)
+	oneBackup(t, dir, 1, userData)
+	live := filepath.Join(dir, "gravity.db")
+	mustSQL(t, live, "PRAGMA foreign_keys=OFF; INSERT INTO adlist_by_group VALUES (1, 77);")
+	damageIndex(t, live)
+	u := mustUpdate(t, newDB(t, dir))
+	if !u.Damaged || u.Restored == nil {
+		t.Errorf("a damaged index went unnoticed: Damaged=%v Restored=%v", u.Damaged, u.Restored)
+	}
+}
+
+// TestUnsoundBackupIsSkipped (R05).
+func TestUnsoundBackupIsSkipped(t *testing.T) {
+	dir, live := twoBackups(t)
+	damageIndex(t, filepath.Join(dir, "gravity_backups", "gravity.db.1"))
+	u := mustUpdate(t, newDB(t, dir))
+	if got := mustSQL(t, live, newerMarker); got != "from2.example" {
+		t.Errorf("restored %q, want backup 2: was the integrity result of backup 1 ignored?", got)
+	}
+	if len(u.Skipped) != 1 || u.Skipped[0].Number != 1 || u.Skipped[0].Err == nil {
+		t.Errorf("Skipped = %+v", u.Skipped)
+	}
+}
+
+// TestBusyCopyIsRetried (R05): the copy fails at once, without waiting, while the API writes.
+func TestBusyCopyIsRetried(t *testing.T) {
+	d := newDB(t, userDir(t))
+	u, err := d.Recover(bg, lockDB(t, d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := holdLock(t, d.Path(), "BEGIN IMMEDIATE;")
+	go func() { time.Sleep(700 * time.Millisecond); release() }()
+	if err := u.copyLive(bg); err != nil || u.Damaged {
+		t.Fatalf("copy beside a short write: %v, Damaged=%v", err, u.Damaged)
+	}
+	if got := mustSQL(t, d.tempPath(), "SELECT count(*) FROM client;"); got != "1" {
+		t.Errorf("clients copied: %s", got)
+	}
+	release = holdLock(t, d.Path(), "BEGIN IMMEDIATE;")
+	defer release()
+	if err := u.copyLive(bg); ftl.KindOf(err) != ftl.KindBusy || u.Damaged {
+		t.Errorf("copy beside a long write: %v, Damaged=%v, want busy", err, u.Damaged)
 	}
 }
 

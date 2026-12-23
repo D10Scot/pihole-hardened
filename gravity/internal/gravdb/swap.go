@@ -15,10 +15,8 @@ import (
 var lockWait = 40 * time.Second
 
 const (
-	// swapTimeout bounds the work done while the lock is held, which the caller can no longer cancel.
-	swapTimeout = 10 * time.Minute
-	locked      = "GRAVITY-LOCKED"
-	alive       = "GRAVITY-ALIVE"
+	locked = "GRAVITY-LOCKED"
+	alive  = "GRAVITY-ALIVE"
 )
 
 // SwapResult reports a completed swap.
@@ -31,8 +29,8 @@ type SwapResult struct {
 
 // Swap replaces the live database with the finished temporary one.
 //
-// ctx can cancel it until the write lock on the live database is held. From then on it runs to its end under its own
-// deadline, so that a stop request cannot leave the swap half done.
+// ctx can cancel it until the write lock on the live database is held. From then on it runs to its end under
+// lockedTimeout, so that a stop request cannot leave the swap half done.
 func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 	var result SwapResult
 	if !u.finished {
@@ -43,19 +41,25 @@ func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 	if err := syncPath(d.tempPath()); err != nil {
 		return result, err
 	}
-	original, err := regularFile(d.Path())
+	original, err := d.liveInfo()
 	if err != nil {
-		return result, fmt.Errorf("the gravity database is gone, nothing was replaced: %w", err)
+		return result, fmt.Errorf("nothing was replaced: %w", err)
 	}
-	session, err := u.lockLive(ctx)
-	if err != nil {
-		return result, err
+	var session *ftl.Session
+	// No session on an empty file: opening it would create and delete a journal under the live name.
+	switch {
+	case original.Size() != 0:
+		if session, err = u.lockLive(ctx); err != nil {
+			return result, err
+		}
+	case u.Restored == nil:
+		return result, fmt.Errorf("%s is empty, nothing was replaced", d.Path())
 	}
 	start := time.Now()
 	if session != nil {
 		defer session.Close()
 	}
-	held, cancel := context.WithTimeout(context.WithoutCancel(ctx), swapTimeout)
+	held, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockedTimeout)
 	defer cancel()
 	if err := u.replace(held, session, original); err != nil {
 		return result, err
@@ -76,7 +80,8 @@ func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 }
 
 // lockLive starts a second SQLite session that holds the write lock and writes nothing. It returns no session, and no
-// error, only for a restore over a file that is not a database, which FTL cannot write to either.
+// error, only for a restore over a damaged file that SQLite cannot even lock (not a database, or truncated), which FTL
+// cannot write to either.
 func (u *Update) lockLive(ctx context.Context) (*ftl.Session, error) {
 	runner := u.db.runner
 	runner.Lock = u.lock.file
@@ -90,7 +95,7 @@ func (u *Update) lockLive(ctx context.Context) (*ftl.Session, error) {
 	// The marker is a shell command, not a SELECT, which would read the schema and fail on a damaged file.
 	if err := session.Expect(wait, locked); err != nil {
 		session.Kill()
-		if u.Restored != nil && ftl.KindOf(err) == ftl.KindNotADB {
+		if u.Damaged && u.Restored != nil && ftl.KindOf(err).Damaged() {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("locking the gravity database: %w", err)
@@ -106,6 +111,12 @@ func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.
 	d := u.db
 	// A restored database did not come from the live file, and a damaged one cannot be read for changes.
 	if u.Restored == nil {
+		// Only with the lock held, which every swap of a live file that was copied has.
+		if session != nil {
+			if err := d.removeFinishedJournal(); err != nil {
+				return fmt.Errorf("removing a finished journal: %w", err)
+			}
+		}
 		if err := u.resync(ctx); err != nil {
 			return err
 		}
@@ -119,9 +130,16 @@ func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.
 	if err := u.checkBeforeRename(ctx, session, original); err != nil {
 		return err
 	}
-	if u.Restored != nil {
+	// An empty file has nothing worth keeping, and would push out a damaged file that has.
+	if u.Restored != nil && original.Size() != 0 {
 		if err := d.keepDamaged(); err != nil {
 			return fmt.Errorf("keeping the damaged database: %w", err)
+		}
+	}
+	// An empty file has no session and nothing kept of it, so its journals are cleared here, as for a new database.
+	if original.Size() == 0 {
+		if err := d.setAsideJournals(d.orphanName()); err != nil {
+			return fmt.Errorf("setting aside the journals of the empty database: %w", err)
 		}
 	}
 	if err := os.Rename(d.tempPath(), d.Path()); err != nil {
@@ -151,6 +169,10 @@ func (u *Update) checkBeforeRename(ctx context.Context, session *ftl.Session, or
 	}
 	for _, path := range mustBeAbsent {
 		if found, err := exists(path); err != nil || found {
+			if err == nil && path == d.Path()+"-wal" {
+				return fmt.Errorf("%s exists: the gravity database is in write-ahead log mode, which is not supported; "+
+					"run pihole-FTL sqlite3 %s 'PRAGMA journal_mode=DELETE' with FTL stopped", path, d.Path())
+			}
 			return errors.Join(err, fmt.Errorf("%s exists, the old database was kept", path))
 		}
 	}
@@ -159,6 +181,9 @@ func (u *Update) checkBeforeRename(ctx context.Context, session *ftl.Session, or
 		return errors.Join(err, errors.New("the gravity database was replaced during the swap; it was left alone"))
 	}
 	if session == nil {
+		if original.Size() == 0 && now.Size() != 0 {
+			return errors.New("the empty gravity database was written to during the swap; it was left alone")
+		}
 		return nil
 	}
 	// If the session died, so did its lock, and a write may have slipped in since the resync.
@@ -180,6 +205,9 @@ func (d *DB) keepDamaged() error {
 	// Already kept by an interrupted attempt: the journals beside it are this file's, moved there by that attempt.
 	if !alreadyKept(kept, d.Path(), live) {
 		if err := linkOrCopy(d.Path(), kept+".new"); err != nil {
+			return err
+		}
+		if err := d.own(kept + ".new"); err != nil {
 			return err
 		}
 		// Only now that the new copy exists may the older one go. Its journals go first, so that they are never

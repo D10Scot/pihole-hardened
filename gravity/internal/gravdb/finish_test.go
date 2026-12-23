@@ -29,6 +29,25 @@ func TestUnreadableLiveCountsAsHavingDomains(t *testing.T) {
 	}
 }
 
+// TestAllowListDoesNotCountAsBlocking (R09): every block list failed; a working allow list changes nothing.
+func TestAllowListDoesNotCountAsBlocking(t *testing.T) {
+	dir := userDir(t)
+	_, _, err := update(newDB(t, dir), "")
+	if !errors.Is(err, ErrWouldEmptyBlocking) {
+		t.Errorf("err = %v, want ErrWouldEmptyBlocking", err)
+	}
+	if got := mustSQL(t, filepath.Join(dir, "gravity.db"), "SELECT domain FROM gravity;"); got != "old.example" {
+		t.Errorf("live domains = %q: blocking was emptied", got)
+	}
+}
+
+// With no block list enabled, an empty block table is what the user asked for.
+func TestOnlyAllowListsEnabled(t *testing.T) {
+	dir := userDir(t)
+	mustSQL(t, filepath.Join(dir, "gravity.db"), "UPDATE adlist SET enabled = 0 WHERE type = 0;")
+	mustUpdate(t, newDB(t, dir))
+}
+
 // TestNothingToLoseIsNotAnError: with no domains before, an empty result is fine.
 func TestNothingToLoseIsNotAnError(t *testing.T) {
 	dir := emptyDir(t)
@@ -63,6 +82,19 @@ func TestFinishedDatabase(t *testing.T) {
 	}
 	if totals, err := u.Totals(bg); err != nil || totals != (Totals{Blocked: 2, Allowed: 1}) {
 		t.Errorf("Totals = %+v, %v", totals, err)
+	}
+}
+
+// A damaged index in the new database is seen only by the full check.
+func TestIndexDamageInTempNeverSwapped(t *testing.T) {
+	d := newDB(t, userDir(t))
+	u := built(t, d)
+	if err := ingest(u, listContent); err != nil {
+		t.Fatal(err)
+	}
+	damageIndex(t, d.tempPath())
+	if err := u.Finish(bg); err == nil {
+		t.Error("Finish accepted a database with a damaged index")
 	}
 }
 

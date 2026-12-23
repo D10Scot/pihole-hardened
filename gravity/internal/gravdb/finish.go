@@ -7,8 +7,8 @@ import (
 	"os"
 )
 
-// ErrWouldEmptyBlocking is a run in which every list came out empty while the live database has domains.
-var ErrWouldEmptyBlocking = errors.New("no enabled list gave any domain; the old database was kept")
+// ErrWouldEmptyBlocking is a run in which no block list gave a domain while the live database blocks some.
+var ErrWouldEmptyBlocking = errors.New("no enabled block list gave any domain; the old database was kept")
 
 // finishScript records the run and builds upstream's indexes. The counts are of distinct names, computed in SQL.
 const finishScript = `INSERT OR REPLACE INTO info (property, value) VALUES ('updated', cast(strftime('%s', 'now') as int));
@@ -22,7 +22,8 @@ PRAGMA analysis_limit=1000;
 ANALYZE;
 `
 
-const anyDomain = "SELECT EXISTS (SELECT 1 FROM gravity) OR EXISTS (SELECT 1 FROM antigravity);"
+// Allowed domains do not count: an allow list that still works blocks nothing.
+const anyBlocked = "SELECT EXISTS (SELECT 1 FROM gravity);"
 
 // Finish indexes the temporary database and refuses it unless it is sound and does not silently end all blocking.
 func (u *Update) Finish(ctx context.Context) error {
@@ -67,17 +68,17 @@ func (u *Update) verifyTemp(ctx context.Context) error {
 }
 
 func (u *Update) guardBlocking(ctx context.Context) error {
-	enabled, err := u.count(ctx, "SELECT count(*) FROM vw_adlist;")
+	enabled, err := u.count(ctx, fmt.Sprintf("SELECT count(*) FROM vw_adlist WHERE type = %d;", Block))
 	if err != nil || enabled == 0 {
 		return err
 	}
-	found, err := u.count(ctx, anyDomain)
+	found, err := u.count(ctx, anyBlocked)
 	if err != nil || found != 0 {
 		return err
 	}
 	// A live database that cannot be read counts as having domains.
 	if !u.Damaged {
-		out, err := u.db.query(ctx, u.lock, u.db.Path(), anyDomain)
+		out, err := u.db.query(ctx, u.lock, u.db.Path(), anyBlocked)
 		if err == nil && out == "0" {
 			return nil
 		}
