@@ -846,9 +846,14 @@ func TestBlockedHostUsesUpstream(t *testing.T) {
 			}
 			e.upstream.set("lists.example", pubA)
 			e.serve(pubA, body("a.example\n"))
-			res, _, err := get(e.client(), "https://lists.example/")
-			if err != nil || res.Private {
-				t.Fatalf("the upstream server was not used: %+v %v", res, err)
+			// Connecting to the null, loopback or own address reaches this
+			// machine's web server, which does answer.
+			for _, ip := range []string{"0.0.0.0", "::", "127.0.0.1", ownIP} {
+				e.serve(ip, body("not.the.list\n"))
+			}
+			res, got, err := get(e.client(), "https://lists.example/")
+			if err != nil || res.Private || got != "a.example\n" {
+				t.Fatalf("the upstream server was not used, or a blocking answer was trusted: %q %v", got, err)
 			}
 			if e.system.asked() != 1 || e.upstream.asked() != 1 {
 				t.Errorf("asked system %d times, upstream %d times", e.system.asked(), e.upstream.asked())
