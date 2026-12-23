@@ -127,9 +127,6 @@ func (a *app) button(force bool) int {
 	_, err := a.update(context.Background(), updateOptions{
 		force: force, run: a.timing.buttonRun, downloads: a.timing.buttonDownloads,
 	})
-	if errors.Is(err, errUnsupportedPath) {
-		a.out.Line("  [✗] %v", err)
-	}
 	if err != nil {
 		return 1
 	}

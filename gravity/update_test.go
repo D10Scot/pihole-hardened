@@ -357,7 +357,7 @@ func TestFilesGravityElsewhereFails(t *testing.T) {
 			t.Errorf("error %v, want unsupported path", err)
 		}
 		f.out.reset()
-		if code := f.a.main([]string{"-g"}); code != 1 || !strings.Contains(f.out.String(), "files.gravity is") {
+		if code := f.a.main([]string{"-g"}); code != 1 || strings.Count(f.out.String(), "files.gravity is") != 1 {
 			t.Errorf("code %d, output %q", code, f.out)
 		}
 		f.expect("updated", f.sql("SELECT coalesce((SELECT value FROM info WHERE property = 'updated'), 'never');"), before)

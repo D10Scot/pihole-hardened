@@ -49,7 +49,7 @@ func (a *app) update(ctx context.Context, o updateOptions) (run.Report, error) {
 	})
 }
 
-// cannotStart prints an error from before the run. errUnsupportedPath is left to the caller, which may retry quietly.
+// cannotStart prints an error from before the run, which the run itself has had no chance to print.
 func (a *app) cannotStart(err error) error {
 	a.out.Line("  [✗] %v", err)
 	return err
