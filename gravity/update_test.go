@@ -444,6 +444,9 @@ func TestTimeBudgets(t *testing.T) {
 		"wait for prepare":     {got.prepareWait, 60 * time.Second},
 		"prepare's lock wait":  {got.lockWait, 5 * time.Second},
 		"shutdown":             {got.stopWait, 5 * time.Second},
+		"a list, button":       {got.buttonList, 2 * time.Minute},
+		"a list, background":   {got.backgroundList, 5 * time.Minute},
+		"one check":            {got.check, time.Minute},
 	} {
 		if c[0] != c[1] {
 			t.Errorf("%s is %s, want %s", name, c[0], c[1])

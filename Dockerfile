@@ -127,7 +127,9 @@ LABEL org.opencontainers.image.source="https://github.com/D10Scot/pihole-hardene
       io.github.d10scot.pihole.web.version="${WEB_VERSION}" \
       io.github.d10scot.pihole.web.revision="${WEB_COMMIT}"
 COPY --from=build /out/ro/ /
-COPY --from=build --chown=65532:65532 /out/rw/ /
+# Named one by one: copying the tree at / would hand /etc, /var and /var/log to the image's user as well.
+COPY --from=build --chown=65532:65532 /out/rw/etc/pihole/ /etc/pihole/
+COPY --from=build --chown=65532:65532 /out/rw/var/log/pihole/ /var/log/pihole/
 COPY --from=build /out/doc/ /usr/share/doc/pihole/
 USER 65532:65532
 # Hardened defaults, baked in so the published image behaves as smoke-tested. DNS and the web interface listen on

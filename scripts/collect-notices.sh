@@ -28,6 +28,18 @@ need "${golic}"
 grep -q 'Copyright 2009 The Go Authors' "${golic}" || { echo "collect-notices: ${golic} is not the Go licence" >&2; exit 1; }
 install -m 0444 "${golic}"                               "${out}/Go-BSD-3-Clause.txt"
 
+# Parts of the Go standard library that are linked into /usr/local/bin/pihole carry notices of their own, beside the Go
+# licence. Each is cut from the source of the toolchain that compiled it, and a release that moves one stops the build.
+cut_go() { # file, first line's pattern, last line's pattern, outfile
+  need "${goroot}/src/$1"
+  awk -v first="$2" -v last="$3" '$0 ~ first { p = 1 } p { print } p && $0 ~ last { found = 1; exit } END { exit !found }' \
+    "${goroot}/src/$1" > "${out}/$4" || { echo "collect-notices: the notice in Go's $1 was not found" >&2; exit 1; }
+}
+cut_go runtime/memmove_amd64.s 'Derived from Inferno' 'THE SOFTWARE[.]$' Go-memmove-Inferno-MIT.txt
+cut_go math/log.go 'Copyright .C. 1993 by Sun' 'is preserved[.]' Go-math-SunPro.txt
+cut_go crypto/internal/fips140/edwards25519/scalar.go 'fiat-crypto code comes under' 'POSSIBILITY OF SUCH DAMAGE' \
+  Go-fiat-crypto.txt
+
 # Notices that live only in a source-file header comment. Each is cut from the first line to the end of the licence text
 # and must contain the permission grant.
 cut_header() { # file unused outfile

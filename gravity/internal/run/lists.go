@@ -10,6 +10,7 @@ import (
 
 	"github.com/D10Scot/pihole-hardened/gravity/internal/cache"
 	"github.com/D10Scot/pihole-hardened/gravity/internal/fetch"
+	"github.com/D10Scot/pihole-hardened/gravity/internal/ftl"
 	"github.com/D10Scot/pihole-hardened/gravity/internal/gravdb"
 )
 
@@ -94,8 +95,10 @@ func (u *update) download(ctx, downloads context.Context, l gravdb.List, have ca
 
 func (u *update) unchanged(ctx context.Context, l gravdb.List, have cached) error {
 	u.out.Line("  [✓] Status: No changes detected")
-	if _, err := u.checkCopy(ctx, l, have.Path); err != nil {
+	if _, ok, err := u.checkCopy(ctx, l, have.Path); err != nil {
 		return err
+	} else if !ok {
+		return u.keepCopy(ctx, l)
 	}
 	u.report.Downloaded++
 	return u.parseCopy(ctx, l, have.Path, gravdb.StatusUnchanged)
@@ -108,60 +111,83 @@ func (u *update) parseCopy(ctx context.Context, l gravdb.List, file string, stat
 	return u.parse(ctx, l, file, status, true)
 }
 
+// checked is what came of running the parser over a file.
+type checked struct {
+	counts gravdb.Counts
+	// failed is why the file cannot be used, or nil.
+	failed error
+	// crashed is set when the parser itself exited non-zero or was killed, in its own time. Only that says something
+	// about the file: a limit that all lists share, a timeout or a failure to read do not.
+	crashed bool
+}
+
 // check runs the parser over a file without the database. A file that fails is not used; only the run being stopped
 // is an error.
-func (u *update) check(ctx context.Context, l gravdb.List, file string) (gravdb.Counts, bool, error) {
+func (u *update) check(ctx context.Context, l gravdb.List, file string) (checked, error) {
 	limit, cancel := limited(ctx, u.cfg.CheckLimit)
 	defer cancel()
 	counts, err := u.rebuild.CheckList(limit, l, file)
 	// Only the run's own end stops the run; a check that used up its time fails the list.
 	if ctx.Err() != nil {
-		return counts, false, fmt.Errorf("the run was stopped: %w", ctx.Err())
+		return checked{}, fmt.Errorf("the run was stopped: %w", ctx.Err())
 	}
-	if err != nil {
-		u.out.Line("  [✗] The list cannot be used: %v", err)
-		return counts, false, nil
+	if err == nil {
+		return checked{counts: counts}, nil
 	}
-	return counts, true, nil
+	u.out.Line("  [✗] The list cannot be used: %v", err)
+	var exit *ftl.ExitError
+	return checked{failed: err, crashed: limit.Err() == nil && errors.As(err, &exit)}, nil
 }
 
-var errCopyFailsParser = errors.New("the cached copy of a list failed the parser twice. It was deleted and the old " +
-	"database kept; the next run downloads the list again")
+var errCopyFailsParser = errors.New("the parser failed twice on the cached copy of a list. The copy was deleted and " +
+	"the old database kept; the next run downloads the list again")
 
-// checkCopy checks a cached copy before it is used. It passed this check when it was stored, so a failure is likely to
-// be a passing one, such as a lack of memory, and is tried once more. A second failure removes the copy and ends the
-// run: going on would drop the list's domains, and keeping the copy would stop every later run here.
-func (u *update) checkCopy(ctx context.Context, l gravdb.List, file string) (gravdb.Counts, error) {
-	counts, ok, err := u.check(ctx, l, file)
-	if err == nil && !ok {
+// checkCopy checks a cached copy before it is used, and reports whether it can be. It passed this check when it was
+// stored, so a parser that fails on it now is likely to be a passing fault, such as a lack of memory, and is tried once
+// more. A second failure removes the copy and ends the run: going on would drop the list's domains, and keeping the
+// copy would stop every later run here. Any other failure leaves the copy alone.
+func (u *update) checkCopy(ctx context.Context, l gravdb.List, file string) (gravdb.Counts, bool, error) {
+	c, err := u.check(ctx, l, file)
+	if err == nil && c.crashed {
 		u.out.Line("  [i] Checking the cached copy once more")
-		counts, ok, err = u.check(ctx, l, file)
+		c, err = u.check(ctx, l, file)
 	}
-	if err != nil || ok {
-		return counts, err
+	if err != nil || !c.crashed {
+		return c.counts, err == nil && c.failed == nil, err
 	}
 	// Without its file the cache has no copy of this list any more.
 	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return counts, fmt.Errorf("removing a cached copy that the parser cannot read: %w", err)
+		return c.counts, false, fmt.Errorf("removing a cached copy that the parser cannot read: %w", err)
 	}
-	return counts, errCopyFailsParser
+	return c.counts, false, errCopyFailsParser
+}
+
+// keepCopy is a list whose cached copy cannot be used this time, through no known fault of the copy.
+func (u *update) keepCopy(ctx context.Context, l gravdb.List) error {
+	u.out.Line("  [✗] List failed: its cached copy cannot be used in this run and is kept")
+	u.report.Failed++
+	return u.rebuild.Failed(ctx, l)
 }
 
 // modified is a new body: check it, parse it into the new database, and only then let it replace the copy.
 func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file string, res fetch.Result) error {
 	u.out.Line("  [✓] Status: Retrieval successful")
-	counts, ok, err := u.check(ctx, l, file)
+	fresh, err := u.check(ctx, l, file)
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if fresh.failed != nil {
 		return u.fallBack(ctx, l, have)
 	}
 	// An empty reply must not push out a copy that still has names.
-	if counts.Names() == 0 && have.ok {
-		old, err := u.checkCopy(ctx, l, have.Path)
+	if fresh.counts.Names() == 0 && have.ok {
+		old, ok, err := u.checkCopy(ctx, l, have.Path)
 		if err != nil {
 			return err
+		}
+		// Going on with the empty reply would put it in the copy's place.
+		if !ok {
+			return u.keepCopy(ctx, l)
 		}
 		if old.Names() > 0 {
 			u.out.Line("  [i] Received a list without any domain")
@@ -190,8 +216,10 @@ func (u *update) fallBack(ctx context.Context, l gravdb.List, have cached) error
 	if !have.ok {
 		return u.nothing(ctx, l)
 	}
-	if _, err := u.checkCopy(ctx, l, have.Path); err != nil {
+	if _, ok, err := u.checkCopy(ctx, l, have.Path); err != nil {
 		return err
+	} else if !ok {
+		return u.keepCopy(ctx, l)
 	}
 	return u.useCopy(ctx, l, have.Path)
 }

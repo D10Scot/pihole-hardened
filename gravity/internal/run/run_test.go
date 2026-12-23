@@ -9,11 +9,13 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/D10Scot/pihole-hardened/gravity/internal/cache"
 	"github.com/D10Scot/pihole-hardened/gravity/internal/fetch"
+	"github.com/D10Scot/pihole-hardened/gravity/internal/ftl"
 	"github.com/D10Scot/pihole-hardened/gravity/internal/gravdb"
 )
 
@@ -111,7 +113,7 @@ func (w *world) CheckList(ctx context.Context, l gravdb.List, file string) (grav
 	if w.slow != "" && string(content) == w.slow {
 		select {
 		case <-ctx.Done():
-			return gravdb.Counts{}, ctx.Err()
+			return gravdb.Counts{}, parserDied()
 		case <-time.After(5 * time.Second):
 		}
 	}
@@ -261,6 +263,11 @@ func TestEveryListEndsInParseOrFailed(t *testing.T) {
 	}
 }
 
+// parserDied is CheckList's error when the parser was killed.
+func parserDied() error {
+	return fmt.Errorf("checking the list: %w", &ftl.ExitError{Code: -1, State: "signal: segmentation fault"})
+}
+
 // A cached copy passed the parser when it was stored. One failure is tried again; a second removes the copy and ends
 // the run with the old database kept, on every path that uses a copy. A stop of the run removes nothing.
 func TestCachedCopyIsCheckedTwice(t *testing.T) {
@@ -278,7 +285,7 @@ func TestCachedCopyIsCheckedTwice(t *testing.T) {
 			w.check = func(content string) (gravdb.Counts, error) {
 				if content == "old.example\n" && left > 0 {
 					left--
-					return gravdb.Counts{}, errors.New("parser died")
+					return gravdb.Counts{}, parserDied()
 				}
 				return gravdb.Counts{Exact: strings.Count(content, ".example")}, nil
 			}
@@ -313,7 +320,7 @@ func TestStopDuringACheckKeepsTheCopy(t *testing.T) {
 			if n++; n == during {
 				cancel()
 			}
-			return gravdb.Counts{}, errors.New("killed")
+			return gravdb.Counts{}, parserDied()
 		}
 		if _, err := Update(ctx, w.config()); !errors.Is(err, context.Canceled) {
 			t.Errorf("check %d: %v", during, err)
@@ -336,6 +343,62 @@ func TestSlowCheckFailsOnlyThatList(t *testing.T) {
 	}
 	w.index("failed 1")
 	w.index("parse 2")
+}
+
+// A failure that is not the parser's says nothing about a copy: only that list fails, once, and its copy stays. The
+// size and name limits are shared, so otherwise one list that grows would get the copies of those after it deleted.
+func TestOtherFailuresKeepTheCopy(t *testing.T) {
+	failures := map[string]error{
+		"the shared size limit": fmt.Errorf("%w", gravdb.ErrDatabaseTooLarge),
+		"the name limit":        fmt.Errorf("%w: 6000000", gravdb.ErrTooManyNames),
+		"a read error":          fmt.Errorf("checking the list: %w", &os.PathError{Op: "stat", Err: syscall.EIO}),
+		"an unknown error":      errors.New("checking the list: FTL printed no summary"),
+		"a timeout":             nil,
+	}
+	paths := map[string]func(*world){
+		"failed download": func(w *world) { w.fetchErrs["b:2"] = errors.New("no") },
+		"unchanged":       func(w *world) { w.results["b:2"] = fetch.Result{Status: fetch.NotModified} },
+		"empty reply":     func(w *world) { w.bodies["b:2"] = "# nothing\n" },
+	}
+	for reason, failure := range failures {
+		for path, arrange := range paths {
+			name := reason + ", " + path
+			w := newWorld(t, "a:1", "b:2", "c:3")
+			w.copyOf(2, "old.example\n", "h")
+			arrange(w)
+			cfg := w.config()
+			if failure == nil {
+				w.slow, cfg.CheckLimit = "old.example\n", 20*time.Millisecond
+			} else {
+				w.check = func(content string) (gravdb.Counts, error) {
+					if content == "old.example\n" {
+						return gravdb.Counts{}, failure
+					}
+					return gravdb.Counts{Exact: strings.Count(content, ".example")}, nil
+				}
+			}
+			report, err := Update(context.Background(), cfg)
+			if err != nil {
+				t.Errorf("%s: the run was aborted: %v", name, err)
+				continue
+			}
+			if _, err := os.Stat(w.cached[2].Path); err != nil {
+				t.Errorf("%s: the copy is gone: %v", name, err)
+			}
+			if n := len(w.matching(`check 2 "old`)); n != 1 {
+				t.Errorf("%s: the copy was checked %d times", name, n)
+			}
+			w.index("failed 2")
+			w.index("parse 3")
+			w.index("swap")
+			if got := w.matching("store 2"); len(got) != 0 || report.Failed != 1 {
+				t.Errorf("%s: stored %q, report %+v", name, got, report)
+			}
+			if !strings.Contains(w.out.String(), "cannot be used in this run and is kept") {
+				t.Errorf("%s: the output does not say so:\n%s", name, w.out.String())
+			}
+		}
+	}
 }
 
 func TestUnchangedListsCountAsDownloaded(t *testing.T) {
@@ -428,7 +491,7 @@ func TestCheckErrorAfterStopAbortsInsteadOfFailingTheList(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	w.check = func(string) (gravdb.Counts, error) {
 		cancel()
-		return gravdb.Counts{}, errors.New("killed")
+		return gravdb.Counts{}, parserDied()
 	}
 	_, err := Update(ctx, w.config())
 	if !errors.Is(err, context.Canceled) {

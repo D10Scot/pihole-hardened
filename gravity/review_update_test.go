@@ -81,6 +81,19 @@ func TestSlowParserFailsOnlyThatList(t *testing.T) {
 	if report := f.mustUpdate(); report.Failed != 1 || report.Downloaded != 1 {
 		t.Errorf("report %+v\n%s", report, f.out)
 	}
+
+	// The same with a good copy from before: a timeout is no reason to delete it.
+	f.a.ftl = realFTL()
+	f.mustUpdate()
+	f.a.ftl = scriptFTL(t, `[ "$2" = checkList ] && grep -q sleepme "$3" && exec sleep 20`)
+	f.serve("/l", nil)
+	if report := f.mustUpdate(); report.Failed != 1 {
+		t.Errorf("report %+v\n%s", report, f.out)
+	}
+	f.a.ftl = realFTL()
+	if report := f.mustUpdate(); report.Cached != 1 {
+		t.Errorf("the copy did not survive a timeout: %+v\n%s", report, f.out)
+	}
 }
 
 func TestButtonGivesUpOnASlowListSooner(t *testing.T) {
