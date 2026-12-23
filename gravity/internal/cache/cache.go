@@ -229,7 +229,7 @@ func (c *Cache) Store(id int64, address, tempPath, etag, lastModified string) er
 		return err
 	}
 	// The new copy is in place and preferred, so a leftover of upstream's is
-	// not worth failing the list for. Prune or the next Store tries again.
+	// not worth failing the list for. The next Store tries again.
 	_ = c.remove(func(name string) bool {
 		m := upstreamFile.FindStringSubmatch(name)
 		return m != nil && m[1] == strconv.FormatInt(id, 10)
