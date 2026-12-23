@@ -9,8 +9,9 @@
   Publishing runs only from `main`, so nothing is observable until the first pull request merges. The callers pin central `v0.3.0`.
 - **Upstream assurance (observed 2026-11-30, tags re-checked 2026-12-22):**
   - FTL, web and the container packaging are unsigned: lightweight tags, release commits signed only by GitHub's web-flow,
-    no SLSA provenance on release binaries. Source integrity is "pinned commit" (`APP_COMMIT`, `WEB_COMMIT`); the build fails
-    if either tag stops resolving to its commit. Upstream makes no SLSA claim for the artifacts.
+    no SLSA provenance on release binaries. Source integrity is "pinned commit" (`APP_COMMIT`, `WEB_COMMIT`, and `CORE_COMMIT`
+    for `pi-hole/pi-hole`, cloned in the build stage and not shipped); the build fails
+    if any of these tags stops resolving to its commit. Upstream makes no SLSA claim for the artifacts.
   - Upstream's own image `pihole/pihole` carries unsigned BuildKit provenance, runs as root with bash, curl, git and apk, and
     downloads components with unpinned `ADD`s. None of that is reused here.
   - DHI base images (`alpine-base:3.24-dev`, `static:20261020-musl-alpine3.24`) are checked on every build against their SLSA
@@ -21,7 +22,7 @@
 - **Build inputs beyond the pinned commits:** the Alpine library packages are installed unpinned from the signed DHI index
   (known-defects KD-001); `scripts/xxd.pl` replaces the missing `xxd` (KD-005). No language package registry is used.
 - **Patch automation:** not observed on this repository (central Renovate takes it on once `hardening.yaml` is on `main`).
-  Both source pins are annotated for it (KD-009).
+  The source pins are annotated for it (KD-009).
 - **Deviations:** none from STANDARD.md checked rules; see [known-defects.md](known-defects.md) for gaps.
 
 Signing and attestation happen only inside `D10Scot/hardened-images/.github/workflows/publish-image.yml`,

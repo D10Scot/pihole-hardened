@@ -28,6 +28,6 @@ smoke:
     TZ: Etc/UTC
 egress:
   build:
-    - {host: github.com, reason: "git clone of the pinned FTL and web tags (commits verified against APP_COMMIT and WEB_COMMIT)"}
+    - {host: github.com, reason: "git clone of the pinned FTL, web and core tags (commits verified against APP_COMMIT, WEB_COMMIT and CORE_COMMIT)"}
 build_bases: []
 exceptions: []

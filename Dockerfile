@@ -5,6 +5,9 @@ ARG APP_COMMIT=c7990ff1a8668670d64315e00875e6111fb554fa
 # renovate: component datasource=github-tags depName=pi-hole/web versioning=loose
 ARG WEB_VERSION=v6.6.2
 ARG WEB_COMMIT=4680a252bcc1a7be4eb3de66069e8dac3eccc2f3
+# renovate: component datasource=github-tags depName=pi-hole/pi-hole versioning=loose
+ARG CORE_VERSION=v6.7
+ARG CORE_COMMIT=f961c0b318cbfdb2e3e628e2f60c35952a915968
 
 # Build stage: DHI Alpine 3.24 dev image (apk repo https://dhi.io/apk/alpine/v3.24/main, DHI signing keys). Everything FTL links
 # statically (gmp, nettle, idn2, unistring, mbedtls, musl) comes from that signed repo, instead of the unhashed tarballs
@@ -14,6 +17,8 @@ ARG APP_VERSION
 ARG APP_COMMIT
 ARG WEB_VERSION
 ARG WEB_COMMIT
+ARG CORE_VERSION
+ARG CORE_COMMIT
 # Deviation KD-001: package versions are whatever the signed DHI index holds today; the exact set used is recorded in the image
 # at /usr/share/doc/pihole/build-apk-packages.txt.
 # hadolint ignore=DL3018
@@ -22,7 +27,8 @@ RUN set -eux \
       gcc musl-dev make cmake linux-headers git perl bash \
       gmp-dev gmp-static nettle-dev nettle-static \
       libidn2-dev libidn2-static libunistring-dev libunistring-static \
-      mbedtls-dev mbedtls-static
+      mbedtls-dev mbedtls-static \
+      golang-1.26 strace
 # The DHI apk index ships neither xxd nor vim. FTL's build uses xxd -i / -iC -n NAME - / -r -p; this stand-in implements
 # exactly those and fails on anything else (tests/xxd-compat.sh compares it with vim's xxd).
 # Every later RUN runs under bash with pipefail (bash is installed by the RUN above).
@@ -35,7 +41,9 @@ RUN set -eux \
  && git clone --depth 1 --branch "${APP_VERSION}" https://github.com/pi-hole/FTL.git ftl \
  && { test "$(git -C ftl rev-parse HEAD)" = "${APP_COMMIT}" || { echo "pin check: FTL tag ${APP_VERSION} resolves to $(git -C ftl rev-parse HEAD), expected APP_COMMIT ${APP_COMMIT}" >&2; false; }; } \
  && git clone --depth 1 --branch "${WEB_VERSION}" https://github.com/pi-hole/web.git web \
- && { test "$(git -C web rev-parse HEAD)" = "${WEB_COMMIT}" || { echo "pin check: web tag ${WEB_VERSION} resolves to $(git -C web rev-parse HEAD), expected WEB_COMMIT ${WEB_COMMIT}" >&2; false; }; }
+ && { test "$(git -C web rev-parse HEAD)" = "${WEB_COMMIT}" || { echo "pin check: web tag ${WEB_VERSION} resolves to $(git -C web rev-parse HEAD), expected WEB_COMMIT ${WEB_COMMIT}" >&2; false; }; } \
+ && git clone --depth 1 --branch "${CORE_VERSION}" https://github.com/pi-hole/pi-hole.git core \
+ && { test "$(git -C core rev-parse HEAD)" = "${CORE_COMMIT}" || { echo "pin check: core tag ${CORE_VERSION} resolves to $(git -C core rev-parse HEAD), expected CORE_COMMIT ${CORE_COMMIT}" >&2; false; }; }
 # Static FTL. Optional dnsmasq features that would link extra libraries are turned off explicitly (readline also drops
 # GPL-3.0 code and only served the interactive pihole-FTL lua/sqlite3 shells). The configure output is checked so that a
 # missing mbedtls cannot silently produce a build without TLS. (A missing gmp, nettle or idn2 already makes CMake fail
@@ -76,6 +84,16 @@ RUN set -eux \
  && apk list -I 2>/dev/null | sort > /out/doc/build-apk-packages.txt \
  && { test -s /out/doc/build-apk-packages.txt || { echo "apk list check: build-apk-packages.txt is empty" >&2; false; }; } \
  && { grep -q '^mbedtls-static-' /out/doc/build-apk-packages.txt || { echo "apk list check: mbedtls-static is not in the recorded package set" >&2; false; }; }
+# Go build skeleton: vet, test against the FTL built above, static build. Kept last in this stage so that a change under
+# gravity/ does not invalidate the FTL compile layer. The binary is not installed in the image yet.
+WORKDIR /src/gravity
+COPY gravity/ ./
+RUN --network=none set -eux \
+ && export CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-mod=readonly PIHOLE_FTL=/build/pihole-FTL \
+ && go version \
+ && go vet ./... \
+ && go test -v -count=1 ./... \
+ && go build -trimpath -buildvcs=false -o /build/gravity .
 
 FROM dhi.io/static:20261020-musl-alpine3.24@sha256:1fedb2a0c3f6cc63916c42a94447ee936bfb73f877ce8904cb7acf76ae2466de
 ARG APP_VERSION
