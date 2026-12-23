@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -230,7 +229,7 @@ var summary = regexp.MustCompile(`Parsed (\d+) exact domains and (\d+) ABP-style
 
 // CheckList runs FTL's parser over a file without a database. An error means this file must not be used: it crashed
 // or failed the parser, or is too large. It does not abort the run.
-func (u *Update) CheckList(ctx context.Context, l List, file string, reserved int64) (Counts, error) {
+func (u *Update) CheckList(ctx context.Context, l List, file string, fresh *Fresh) (Counts, error) {
 	if _, err := regularFile(file); err != nil {
 		return Counts{}, err
 	}
@@ -252,14 +251,14 @@ func (u *Update) CheckList(ctx context.Context, l List, file string, reserved in
 		}
 	}
 	c := Counts{Exact: n[0], ABP: n[1], Invalid: n[2]}
-	database, err := os.Stat(u.db.tempPath())
-	if err != nil {
-		return c, err
-	}
 	if c.Estimate, err = FileEstimate(file, c.Names()); err != nil {
 		return c, err
 	}
-	return c, u.db.fits(database.Size(), c.Estimate, c.Names(), reserved)
+	v, err := u.volume()
+	if err != nil {
+		return c, err
+	}
+	return c, u.db.fits(v, c.Estimate, c.Names(), fresh)
 }
 
 // Source names the list to the parser. The real address is never passed: it may hold credentials.

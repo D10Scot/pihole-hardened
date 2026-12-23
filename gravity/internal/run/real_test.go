@@ -12,8 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/D10Scot/pihole-hardened/gravity/internal/cache"
 	"github.com/D10Scot/pihole-hardened/gravity/internal/fetch"
@@ -53,11 +56,13 @@ func (s *served) Fetch(_ context.Context, address string, _ fetch.Validators, w 
 }
 
 type volume struct {
-	t       *testing.T
-	dir     string
-	binary  string
-	limit   int64
-	free    func(string) (uint64, error)
+	t      *testing.T
+	dir    string
+	binary string
+	limit  int64
+	free   func(string) (uint64, error)
+	// tmpfs is set when the volume is a real one.
+	tmpfs   string
 	servers served
 	out     bytes.Buffer
 }
@@ -245,18 +250,24 @@ func TestNoListCostsAnotherItsDomains(t *testing.T) {
 	}
 }
 
-// costOf is the estimate of a file that holds only accepted names and what the parser skips.
-func (v *volume) costOf(file string) int64 {
+// counted is what the parser accepts from a file.
+func (v *volume) counted(file string) (exact, abp int) {
 	v.t.Helper()
 	out, err := exec.Command(v.binary, "gravity", "checkList", file).CombinedOutput()
 	if err != nil {
 		v.t.Fatal(err)
 	}
-	var exact, abp int
 	line := out[bytes.LastIndex(out, []byte("Parsed ")):]
 	if _, err := fmt.Sscanf(string(line), "Parsed %d exact domains and %d ABP-style", &exact, &abp); err != nil {
 		v.t.Fatalf("%s: %v", line, err)
 	}
+	return exact, abp
+}
+
+// costOf is the estimate of a file that holds only accepted names and what the parser skips.
+func (v *volume) costOf(file string) int64 {
+	v.t.Helper()
+	exact, abp := v.counted(file)
 	cost, err := gravdb.FileEstimate(file, exact+abp)
 	if err != nil {
 		v.t.Fatal(err)
@@ -266,23 +277,13 @@ func (v *volume) costOf(file string) int64 {
 
 // TestGrownListOnASmallVolume (R13): a list that no longer fits on the volume fails alone, whether it is the check or
 // the download that runs out of space, and the run stops only without the reserve. GRAVITY_SMALLFS names a directory on
-// a volume of 112 MiB, for a run that asks the file system itself.
+// a small volume, such as a tmpfs of 220 MiB, for a run that asks the file system itself.
 func TestGrownListOnASmallVolume(t *testing.T) {
 	small := "a.example\nb.example\n"
 	for name, grown := range map[string]int{"refused by the check": 120_000, "download hits the reserve": 1_500_000} {
 		t.Run(name, func(t *testing.T) {
-			dir := os.Getenv("GRAVITY_SMALLFS")
-			if dir != "" {
-				var err error
-				if dir, err = os.MkdirTemp(dir, "volume"); err != nil {
-					t.Fatal(err)
-				}
-				defer os.RemoveAll(dir)
-			}
-			v := newVolume(t, dir, 3)
-			if dir == "" {
-				v.free = func(string) (uint64, error) { return uint64(max(0, 112<<20-v.used())), nil }
-			}
+			v := smallVolume(t, 3)
+			v.capped(12 << 20)
 			for _, address := range []string{"l:1", "l:2", "l:3"} {
 				v.servers.bodies[address] = small
 			}
@@ -320,10 +321,198 @@ func named(tag string, n int) string {
 	return b.String()
 }
 
-// capped gives the volume so many bytes above the reserve on top of what is on it now.
+// capped leaves so many bytes free above the reserve, whatever is on the volume now.
 func (v *volume) capped(headroom int64) {
-	capacity := v.used() + gravdb.Reserve + headroom
-	v.free = func(string) (uint64, error) { return uint64(max(0, capacity-v.used())), nil }
+	v.t.Helper()
+	if v.tmpfs == "" {
+		capacity := v.used() + gravdb.Reserve + headroom
+		v.free = func(string) (uint64, error) { return uint64(max(0, capacity-v.used())), nil }
+		return
+	}
+	// A file of the volume's own takes up the rest.
+	ballast := filepath.Join(v.dir, "ballast")
+	if err := os.RemoveAll(ballast); err != nil {
+		v.t.Fatal(err)
+	}
+	rest := v.statfs() - gravdb.Reserve - headroom
+	if rest < 0 {
+		v.t.Fatalf("the volume is too small for %d bytes above the reserve", headroom)
+	}
+	f, err := os.Create(ballast)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Fallocate(int(f.Fd()), 0, 0, max(rest, 1)); err != nil {
+		v.t.Fatal(err)
+	}
+}
+
+func (v *volume) statfs() int64 {
+	var s syscall.Statfs_t
+	if err := syscall.Statfs(v.dir, &s); err != nil {
+		v.t.Fatal(err)
+	}
+	return int64(s.Bavail) * int64(s.Bsize)
+}
+
+func (v *volume) available() int64 {
+	if v.free == nil {
+		return v.statfs()
+	}
+	free, _ := v.free(v.dir)
+	return int64(free)
+}
+
+// watched runs an update and returns the least that was free while it ran. On a real volume that includes SQLite's
+// temporary files; the made-up one sees only the files with names.
+func (v *volume) watched() (least int64, report Report, err error) {
+	stop, done := make(chan struct{}), make(chan struct{})
+	least = v.available()
+	go func() {
+		defer close(done)
+		for {
+			least = min(least, v.available())
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+	}()
+	report, err = v.update()
+	close(stop)
+	<-done
+	return least, report, err
+}
+
+// accepted is how many names the parser takes from a content.
+func (v *volume) accepted(content string) string {
+	v.t.Helper()
+	file := filepath.Join(v.t.TempDir(), "list")
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		v.t.Fatal(err)
+	}
+	exact, abp := v.counted(file)
+	return strconv.Itoa(exact + abp)
+}
+
+// smallVolume is a volume with room for headroom bytes above the reserve: a directory of GRAVITY_SMALLFS, or a made-up
+// one.
+func smallVolume(t *testing.T, lists int) *volume {
+	t.Helper()
+	dir := os.Getenv("GRAVITY_SMALLFS")
+	if dir != "" {
+		var err error
+		if dir, err = os.MkdirTemp(dir, "volume"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+	}
+	v := newVolume(t, dir, lists)
+	v.tmpfs = dir
+	return v
+}
+
+// TestSmallVolumes (R13), for random volumes, lists and growth over three runs: no list loses its domains through
+// another's content; after a run that completed, the next two complete if only list content changed; and the reserve
+// is not used up. A last run on a volume that other things have filled keeps every list or the old database.
+func TestSmallVolumes(t *testing.T) {
+	random := rand.New(rand.NewPCG(3, 4))
+	for round := range 30 {
+		lists := 2 + random.IntN(2)
+		v := smallVolume(t, lists)
+		headroom := int64(2+random.IntN(30)) << 20
+		v.capped(headroom)
+		// An estimate is some 150 bytes a name, and one list takes up to about the whole headroom.
+		names := func() int { return random.IntN(int(headroom/250) + 1) }
+		had := make([]string, lists+1)
+		check := func(run int, changed map[int]string) {
+			least, report, err := v.watched()
+			if err != nil {
+				t.Fatalf("round %d run %d, %d MiB: %+v, %v\n%s", round, run, headroom>>20, report, err, v.out.String())
+			}
+			// A download is looked at every so often, and may be that far into the reserve.
+			if least < gravdb.Reserve-2<<20 {
+				t.Fatalf("round %d run %d: only %d bytes were free", round, run, least)
+			}
+			for id := 1; id <= lists; id++ {
+				got := v.names(id)
+				if now, ok := changed[id]; got != had[id] && !(ok && got == now) && run > 1 {
+					t.Fatalf("round %d run %d: list %d has %s names, had %s\n%s", round, run, id, got, had[id], v.out.String())
+				}
+				had[id] = got
+			}
+		}
+		for id := 1; id <= lists; id++ {
+			v.servers.bodies[fmt.Sprintf("l:%d", id)] = generated(random, names())
+		}
+		check(1, nil)
+		for run := 2; run <= 3; run++ {
+			changed := map[int]string{}
+			for id := 1; id <= lists; id++ {
+				address := fmt.Sprintf("l:%d", id)
+				delete(v.servers.answers, address)
+				delete(v.servers.downloads, address)
+				switch random.IntN(4) {
+				case 0: // the same content again
+				case 1:
+					if had[id] != "0" {
+						v.servers.answers[address] = fetch.NotModified
+					}
+				case 2:
+					v.servers.downloads[address] = errors.New("no")
+				default:
+					v.servers.bodies[address] = generated(random, 2*names())
+				}
+				changed[id] = v.accepted(v.servers.bodies[address])
+			}
+			check(run, changed)
+		}
+		for id := 1; id <= lists; id++ {
+			v.servers.downloads[fmt.Sprintf("l:%d", id)] = errors.New("no")
+		}
+		v.capped(int64(random.IntN(int(headroom / 2))))
+		if _, err := v.update(); err != nil && !errors.Is(err, gravdb.ErrNoSpace) {
+			t.Fatalf("round %d, filled up: %v\n%s", round, err, v.out.String())
+		}
+		for id := 1; id <= lists; id++ {
+			if got := v.names(id); got != had[id] {
+				t.Fatalf("round %d, filled up: list %d has %s names, had %s\n%s", round, id, got, had[id], v.out.String())
+			}
+		}
+		// A real volume is small: the next round needs what this one took.
+		if v.tmpfs != "" {
+			if err := os.RemoveAll(v.tmpfs); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// TestGrowthLeavesRoomForTheNextRun (R13): a list that grows step by step until it is refused never leaves a volume on
+// which the run after it fails.
+func TestGrowthLeavesRoomForTheNextRun(t *testing.T) {
+	v := smallVolume(t, 2)
+	v.servers.bodies["l:1"], v.servers.bodies["l:2"] = "a.example\n", named("grown", 1000)
+	v.capped(30 << 20)
+	if report, err := v.update(); err != nil || report.Downloaded != 2 {
+		t.Fatalf("before: %+v, %v\n%s", report, err, v.out.String())
+	}
+	refused := false
+	for n := 10_000; !refused; n += 10_000 {
+		v.servers.bodies["l:2"] = named("grown", n)
+		report, err := v.update()
+		if err != nil {
+			t.Fatalf("growing to %d names: %+v, %v\n%s", n, report, err, v.out.String())
+		}
+		refused = report.Cached > 0
+		v.servers.answers["l:1"], v.servers.answers["l:2"] = fetch.NotModified, fetch.NotModified
+		if report, err := v.update(); err != nil || report.Failed != 0 {
+			t.Fatalf("the run after growing to %d names: %+v, %v\n%s", n, report, err, v.out.String())
+		}
+		clear(v.servers.answers)
+	}
 }
 
 // TestCopyWithoutSpaceStopsTheRun (R13): a list that fitted before must not be dropped because the volume has filled up.

@@ -112,11 +112,11 @@ func TestAbpAndAllowlists(t *testing.T) {
 	d, u, block, allow := twoLists(t)
 	blockFile := listFile(t, "a.example\n||abp.example^\n0.0.0.0 hosts.example\n<b>\n")
 	allowFile := listFile(t, "good.example\n@@||abpallow.example^\n")
-	c, err := u.CheckList(bg, block, blockFile, 0)
+	c, err := u.CheckList(bg, block, blockFile, nil)
 	if err != nil || uncosted(c) != (Counts{Exact: 2, ABP: 1, Invalid: 1}) {
 		t.Fatalf("CheckList = %+v, %v", c, err)
 	}
-	c, err = u.CheckList(bg, allow, allowFile, 0)
+	c, err = u.CheckList(bg, allow, allowFile, nil)
 	if err != nil || uncosted(c) != (Counts{Exact: 1, ABP: 1}) {
 		t.Fatalf("CheckList of the allow list = %+v, %v", c, err)
 	}
@@ -192,17 +192,17 @@ func TestCheckListFailures(t *testing.T) {
 	self, _ := os.Executable()
 	u.db.runner.Binary = self
 	for _, mode := range []string{"crash", "silent"} {
-		if c, err := u.CheckList(bg, block, listFile(t, mode), 0); err == nil {
+		if c, err := u.CheckList(bg, block, listFile(t, mode), nil); err == nil {
 			t.Errorf("%s: CheckList returned %+v and no error", mode, c)
 		}
 	}
 	ctx, cancel := context.WithTimeout(bg, 300*time.Millisecond)
 	defer cancel()
-	if _, err := u.CheckList(ctx, block, listFile(t, "hang"), 0); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := u.CheckList(ctx, block, listFile(t, "hang"), nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("hang: err = %v, want the deadline", err)
 	}
 	u.db.runner.Binary = real
-	if _, err := u.CheckList(bg, block, "/nonexistent", 0); err == nil {
+	if _, err := u.CheckList(bg, block, "/nonexistent", nil); err == nil {
 		t.Error("a missing file was accepted")
 	}
 }
@@ -216,7 +216,7 @@ func TestCheckListFlood(t *testing.T) {
 		lines = 3_000_000
 	}
 	file := listFile(t, strings.Repeat("!!bad!! x_!\n", lines)+strings.Repeat("$\n", lines)+"end.example\n")
-	c, err := u.CheckList(bg, block, file, 0)
+	c, err := u.CheckList(bg, block, file, nil)
 	if err != nil || c.Exact != 1 || c.Invalid == 0 {
 		t.Fatalf("CheckList = %+v, %v", c, err)
 	}
@@ -236,14 +236,14 @@ func TestOversizedListFailsOnlyThatList(t *testing.T) {
 		fmt.Fprintf(&long, "%060d.example\n", i)
 		fmt.Fprintf(&many, "a%d.io\n", i)
 	}
-	if _, err := u.CheckList(bg, block, listFile(t, long.String()), 0); !errors.Is(err, ErrTooManyNames) {
+	if _, err := u.CheckList(bg, block, listFile(t, long.String()), nil); !errors.Is(err, ErrTooManyNames) {
 		t.Errorf("200 names with a limit of 100: %v", err)
 	}
 	maxNames = MaxNames
-	if _, err := u.CheckList(bg, block, listFile(t, long.String()), 0); !errors.Is(err, ErrDatabaseTooLarge) {
+	if _, err := u.CheckList(bg, block, listFile(t, long.String()), nil); !errors.Is(err, ErrDatabaseTooLarge) {
 		t.Errorf("large list: %v, want ErrDatabaseTooLarge", err)
 	}
-	if _, err := u.CheckList(bg, allow, listFile(t, "small.example\n"), 0); err != nil {
+	if _, err := u.CheckList(bg, allow, listFile(t, "small.example\n"), nil); err != nil {
 		t.Errorf("the next list failed too: %v", err)
 	}
 }
@@ -292,37 +292,41 @@ func TestFileEstimate(t *testing.T) {
 	}
 }
 
-// The size limit and the space on the volume both leave room for the lists still to come.
+// TestFits (R13): the size limit and the space rules, with the numbers written out.
 func TestFits(t *testing.T) {
 	t.Parallel()
-	const g, m = 1 << 30, 1 << 20
+	const g, m, r = 1 << 30, 1 << 20, int64(Reserve)
+	const lots = 1 << 60
 	d := newDB(t, t.TempDir())
-	free := uint64(1 << 62)
-	d.free = func(string) (uint64, error) { return free, nil }
-	for _, c := range []struct {
-		database, estimate int64
-		names              int
-		reserved           int64
-		free               uint64
-		want               error
+	copied := func() *Fresh { return nil }
+	fresh := func(reserved, replaced int64) *Fresh { return &Fresh{Reserved: reserved, Replaced: replaced} }
+	for name, c := range map[string]struct {
+		v        volume
+		estimate int64
+		names    int
+		fresh    *Fresh
+		want     error
 	}{
-		{g / 4, g / 2, 1, 0, 1 << 62, nil},
-		{g / 4, g/2 + 1, 1, 0, 1 << 62, ErrDatabaseTooLarge},
-		{g / 4, g / 4, 1, g / 4, 1 << 62, nil},
-		{g / 4, g / 4, 1, g/4 + 1, 1 << 62, ErrDatabaseTooLarge},
-		{0, 0, MaxNames, 0, 1 << 62, nil},
-		{0, 0, MaxNames + 1, 0, 1 << 62, ErrTooManyNames},
-		// Twice the database, and three quarters of each estimate and the same again: the rows and their indexing.
-		{10 * m, 4 * m, 1, 2 * m, Reserve + 29*m, nil},
-		{10 * m, 4 * m, 1, 2 * m, Reserve + 29*m - 1, ErrNoSpace},
+		"at the size limit":             {volume{free: lots, database: g / 4}, g / 2, 1, copied(), nil},
+		"over it":                       {volume{free: lots, database: g / 4}, g/2 + 1, 1, copied(), ErrDatabaseTooLarge},
+		"over it with the reservation":  {volume{free: lots, database: g / 4}, g / 4, 1, fresh(g/4+1, 0), ErrDatabaseTooLarge},
+		"most names":                    {volume{free: lots}, 0, MaxNames, copied(), nil},
+		"too many names":                {volume{free: lots}, 0, MaxNames + 1, copied(), ErrTooManyNames},
+		"copy: twice the database, 3/2": {volume{free: r + 26*m, database: 10 * m}, 4 * m, 1, copied(), nil},
+		"copy: one byte short":          {volume{free: r + 26*m - 1, database: 10 * m}, 4 * m, 1, copied(), ErrNoSpace},
+		// This run takes 29 MiB; the next starts 16 MiB down, 21 up, and takes 39 and ten backups.
+		"new: next run fits":     {volume{free: r + 44*m, database: 10 * m, live: 20 * m, backup: m}, 4 * m, 1, fresh(2*m, m), nil},
+		"new: next run is short": {volume{free: r + 44*m - 1, database: 10 * m, live: 20 * m, backup: m}, 4 * m, 1, fresh(2*m, m), ErrNoSpace},
+		"new: this run fits":     {volume{free: r + 29*m, database: 10 * m, live: 35 * m, backup: m}, 4 * m, 1, fresh(2*m, m), nil},
+		"new: this run is short": {volume{free: r + 29*m - 1, database: 10 * m, live: 35 * m, backup: m}, 4 * m, 1, fresh(2*m, m), ErrNoSpace},
+		"copy: no next-run rule": {volume{free: r + 26*m, database: 10 * m, backup: m}, 4 * m, 1, copied(), nil},
 	} {
-		free = c.free
-		if err := d.fits(c.database, c.estimate, c.names, c.reserved); !errors.Is(err, c.want) {
-			t.Errorf("fits(%+v) = %v", c, err)
+		if err := d.fits(c.v, c.estimate, c.names, c.fresh); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
 	}
 	d.maxDatabase = 100
-	if err := d.fits(0, 101, 1, 0); !errors.Is(err, ErrDatabaseTooLarge) {
+	if err := d.fits(volume{free: lots}, 101, 1, nil); !errors.Is(err, ErrDatabaseTooLarge) {
 		t.Errorf("over a configured limit: %v", err)
 	}
 }

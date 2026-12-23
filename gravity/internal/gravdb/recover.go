@@ -25,6 +25,8 @@ type Update struct {
 	Recreated bool
 
 	built, finished bool
+	// bare is the size of the new database before any list, which is also that of its backup.
+	bare int64
 }
 
 // Recover rolls back whatever an interrupted run left in the live file, and only then deletes its temporary files.

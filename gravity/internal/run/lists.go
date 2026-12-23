@@ -136,10 +136,10 @@ type checked struct {
 
 // check runs the parser over a file without the database. A file that fails is not used; only the run being stopped
 // is an error.
-func (u *update) check(ctx context.Context, l gravdb.List, file string, reserved int64) (checked, error) {
+func (u *update) check(ctx context.Context, l gravdb.List, file string, fresh *gravdb.Fresh) (checked, error) {
 	limit, cancel := limited(ctx, u.cfg.CheckLimit)
 	defer cancel()
-	counts, err := u.rebuild.CheckList(limit, l, file, reserved)
+	counts, err := u.rebuild.CheckList(limit, l, file, fresh)
 	// Only the run's own end stops the run; a check that used up its time fails the list.
 	if ctx.Err() != nil {
 		return checked{}, fmt.Errorf("the run was stopped: %w", ctx.Err())
@@ -161,10 +161,10 @@ var errCopyFailsParser = errors.New("the parser failed twice on the cached copy 
 // copy would stop every later run here. Any other failure leaves the copy alone. A copy only has to fit beside what is in
 // the database already: the room kept for other lists is never taken from it.
 func (u *update) checkCopy(ctx context.Context, l gravdb.List, file string) (gravdb.Counts, bool, error) {
-	c, err := u.check(ctx, l, file, 0)
+	c, err := u.check(ctx, l, file, nil)
 	if err == nil && c.crashed {
 		u.out.Line("  [i] Checking the cached copy once more")
-		c, err = u.check(ctx, l, file, 0)
+		c, err = u.check(ctx, l, file, nil)
 	}
 	// The list fitted when its copy was stored: the volume is now too full for what it held before, and going on would
 	// drop it. Only newly downloaded content fails alone for lack of space.
@@ -192,7 +192,11 @@ func (u *update) keepCopy(ctx context.Context, l gravdb.List) error {
 // modified is a new body: check it, parse it into the new database, and only then let it replace the copy.
 func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file string, res fetch.Result) error {
 	u.out.Line("  [✓] Status: Retrieval successful")
-	fresh, err := u.check(ctx, l, file, u.reserved)
+	admit := &gravdb.Fresh{Reserved: u.reserved}
+	if info, err := os.Stat(have.Path); have.ok && err == nil {
+		admit.Replaced = info.Size()
+	}
+	fresh, err := u.check(ctx, l, file, admit)
 	if err != nil {
 		return err
 	}

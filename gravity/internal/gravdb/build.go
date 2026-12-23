@@ -74,7 +74,11 @@ func (u *Update) Build(ctx context.Context) error {
 	if err := u.stageBackup(); err != nil {
 		return err
 	}
-	u.built = true
+	info, err := os.Stat(u.db.tempPath())
+	if err != nil {
+		return err
+	}
+	u.bare, u.built = info.Size(), true
 	return nil
 }
 

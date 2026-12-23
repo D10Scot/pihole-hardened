@@ -57,7 +57,7 @@ func TestEstimateIsAnUpperBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			counts, err := u.CheckList(bg, block, file, 0)
+			counts, err := u.CheckList(bg, block, file, nil)
 			if err != nil || counts.Names() == 0 {
 				t.Fatalf("CheckList = %+v, %v", counts, err)
 			}

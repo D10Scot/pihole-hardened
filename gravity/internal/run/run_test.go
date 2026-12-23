@@ -121,7 +121,11 @@ func cost(content string) int64 {
 	return gravdb.Estimate(int64(len(content)), 0, strings.Count(content, ".example"))
 }
 
-func (w *world) CheckList(ctx context.Context, l gravdb.List, file string, reserved int64) (gravdb.Counts, error) {
+func (w *world) CheckList(ctx context.Context, l gravdb.List, file string, fresh *gravdb.Fresh) (gravdb.Counts, error) {
+	reserved := int64(0)
+	if fresh != nil {
+		reserved = fresh.Reserved
+	}
 	content, err := os.ReadFile(file)
 	if err != nil {
 		w.t.Fatal(err)

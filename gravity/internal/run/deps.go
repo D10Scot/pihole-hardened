@@ -36,7 +36,7 @@ type Rebuild interface {
 	// CheckList also holds the file against the size limit, less what is reserved for other lists.
 	// Numbers is how many names the old database had from each list, where it says.
 	Numbers(context.Context) (map[int32]int, error)
-	CheckList(ctx context.Context, l gravdb.List, file string, reserved int64) (gravdb.Counts, error)
+	CheckList(ctx context.Context, l gravdb.List, file string, fresh *gravdb.Fresh) (gravdb.Counts, error)
 	Parse(context.Context, gravdb.List, string, gravdb.Status, bool) (string, error)
 	Failed(context.Context, gravdb.List) error
 	Finish(context.Context) error
