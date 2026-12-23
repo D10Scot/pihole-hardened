@@ -174,7 +174,7 @@ type kill struct {
 }
 
 // killsFor picks the kills for the children. The normal suite takes one kill in the middle of each kind of writing
-// call of each child, alternating between "child only" and "child and updater"; GRAVITY_LARGE takes every such call
+// call of each child, alternating between "child only" and "child and updater", and one at its last write; GRAVITY_LARGE takes every such call
 // and every pread64, both ways. A child that writes nothing is killed while it reads.
 func killsFor(children []childLog) []kill {
 	var kills []kill
@@ -193,6 +193,10 @@ func killsFor(children []childLog) []kill {
 				}
 			case set != "pread64" || !writes:
 				kills = append(kills, kill{i + 1, (count + 1) / 2, set, (i+j)%2 == 0})
+				// At its last write a database is half changed, and only its journal can put it right.
+				if set == "pwrite64,pwritev2" && count > 1 {
+					kills = append(kills, kill{i + 1, count, set, true})
+				}
 			}
 		}
 	}

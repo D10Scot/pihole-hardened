@@ -204,9 +204,6 @@ func (d *DB) keepDamaged() error {
 		if err := linkOrCopy(d.Path(), kept+".new"); err != nil {
 			return err
 		}
-		if err := d.own(kept + ".new"); err != nil {
-			return err
-		}
 		// Only now that the new copy exists may the older one go. Its journals go first, so that they are never
 		// beside the new one.
 		for _, suffix := range journalSuffixes {

@@ -160,7 +160,7 @@ func (u *Update) fill(ctx context.Context, script, source string) error {
 	if err := d.script(ctx, u.lock, d.tempPath(), d.template); err != nil {
 		return fmt.Errorf("preparing the new database: %w", err)
 	}
-	if err := d.matchOwner(d.tempPath()); err != nil {
+	if err := d.matchMode(d.tempPath()); err != nil {
 		return err
 	}
 	if source == d.Path() {
@@ -171,26 +171,22 @@ func (u *Update) fill(ctx context.Context, script, source string) error {
 	return d.script(ctx, u.lock, d.tempPath(), script)
 }
 
-// matchOwner gives the new file the live file's mode, and its owner: the directory's when we are root, else the live
-// file's where we are allowed to.
-func (d *DB) matchOwner(path string) error {
+// matchMode gives the new file the live file's mode. Its owner is whoever runs the update, which is FTL's user.
+func (d *DB) matchMode(path string) error {
 	info, err := os.Lstat(d.Path())
 	if err != nil {
 		return err
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && os.Geteuid() != 0 {
-		if err := os.Chown(path, int(st.Uid), int(st.Gid)); err != nil && !errors.Is(err, fs.ErrPermission) {
-			return err
-		}
-	}
-	if err := d.own(path); err != nil {
-		return err
-	}
-	return os.Chmod(path, info.Mode().Perm()|0o600)
+	return setMode(path, info.Mode().Perm()|0o600)
 }
 
 // integrity reports whether the full integrity check is clean. An error means the question could not be answered.
 func (u *Update) integrity(ctx context.Context, path string) (bool, error) {
+	if path == u.db.Path() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, u.db.limits.long)
+		defer cancel()
+	}
 	res, err := u.db.shell(ctx, u.lock, path, 0, "PRAGMA integrity_check;")
 	switch {
 	case err == nil:
@@ -213,27 +209,62 @@ func mustStop(err error) bool {
 	return exit.Code < 0 || exit.Kind.Transient()
 }
 
-// restoreOrRecreate replaces a damaged file by the newest usable backup. An empty file without one holds nothing, so
-// it is treated as missing and a new database takes its place at once; the run then goes on from that.
+// restoreOrRecreate replaces a damaged file by the newest usable backup. A live file that holds nothing, empty or a
+// database without any table, is treated as missing when no backup exists or every one is damaged: a new database
+// takes its place and the run goes on from that. A backup that could not be used for another reason may still hold the
+// user's settings, and the runs after this one would rotate it away, so it stops the run instead.
 func (u *Update) restoreOrRecreate(ctx context.Context) error {
 	err := u.restore(ctx)
 	if !errors.Is(err, ErrNoUsableDatabase) {
 		return err
 	}
-	d := u.db
-	info, statErr := d.liveInfo()
-	if statErr != nil || info.Size() != 0 {
+	bare, live, bareErr := u.liveIsBare(ctx)
+	if bareErr != nil {
+		return bareErr
+	}
+	if !bare {
 		return err
 	}
-	// Keeping super-journals: the empty file's journal has just been set aside and may refer to one.
+	for _, s := range u.Skipped {
+		if !errors.Is(s.Err, errUnsound) {
+			return fmt.Errorf("%w; no new database was made, because backup %s may still hold your settings: %w",
+				err, u.db.backupPath(s.Number), s.Err)
+		}
+	}
+	return u.recreate(ctx, live)
+}
+
+// liveIsBare reports that the live file is empty, or a sound database without any table.
+func (u *Update) liveIsBare(ctx context.Context) (bool, os.FileInfo, error) {
+	info, err := u.db.liveInfo()
+	if err != nil || info.Size() == 0 {
+		return err == nil, info, err
+	}
+	tables, err := u.db.query(ctx, u.lock, u.db.Path(), tableCount)
+	if err == nil && tables == "0" {
+		clean, err := u.integrity(ctx, u.db.Path())
+		return clean, info, err
+	}
+	if err != nil && !isDamage(err) {
+		return false, info, err
+	}
+	return false, info, nil
+}
+
+const tableCount = "SELECT count(*) FROM sqlite_schema WHERE type = 'table';"
+
+// recreate puts a new database in the place of live, a file that holds nothing.
+func (u *Update) recreate(ctx context.Context, live os.FileInfo) error {
+	d := u.db
+	// Keeping super-journals: the live file's journal may refer to one.
 	if err := d.removeTemp(true); err != nil {
 		return err
 	}
 	if err := d.buildDefault(ctx, u.lock); err != nil {
 		return err
 	}
-	if _, err := d.publishNew(true); err != nil {
-		return err
+	if made, err := d.publishNew(live); err != nil || !made {
+		return errors.Join(err, fmt.Errorf("%s changed while a new database was being made; it was left alone", d.Path()))
 	}
 	u.Damaged, u.Recreated = false, true
 	if err := u.copyLive(ctx); err != nil {
@@ -315,6 +346,11 @@ func (u *Update) restoreFrom(ctx context.Context, n int) error {
 		return err
 	}
 	if !clean {
+		return errUnsound
+	}
+	if found, err := u.hasVersion(ctx, private); err != nil {
+		return err
+	} else if !found {
 		return errUnsound
 	}
 	if err := d.migrate(ctx, u.lock, private); err != nil {

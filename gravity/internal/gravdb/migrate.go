@@ -39,7 +39,7 @@ func (d *DB) migrate(ctx context.Context, lock *Lock, path string) error {
 		return fmt.Errorf("%w (version %d)", ErrNewerSchema, v)
 	}
 	for ; v < SchemaVersion; v++ {
-		if err := d.scriptWithin(ctx, lock, path, d.migrations[v], d.limits.migration); err != nil {
+		if err := d.scriptWithin(ctx, lock, path, d.migrations[v], d.limits.long); err != nil {
 			return fmt.Errorf("upgrading %s from version %d to %d: %w", path, v, v+1, err)
 		}
 		got, err := d.version(ctx, lock, path)

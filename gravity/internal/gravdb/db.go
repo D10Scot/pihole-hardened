@@ -30,8 +30,9 @@ const (
 // limits are how long a run waits. They belong to the DB so that a test can shorten its own.
 type limits struct {
 	// locked bounds every child that can hold a lock on the live file, so that a hanging one does not keep writers
-	// out for long. A schema migration has migration instead: killing one that is only slow would repeat on every run.
-	locked, migration time.Duration
+	// out for long. A schema migration and the integrity check of the live file have long instead: they are slow on a
+	// large database, and killing one that is only slow would repeat on every run.
+	locked, long time.Duration
 	// busy is how long every statement waits for another connection's lock, in the shell's words.
 	busy string
 	// lockWait covers SQLite's own busy timeout with room to spare.
@@ -42,7 +43,7 @@ type limits struct {
 
 var defaultLimits = limits{
 	locked:    time.Minute,
-	migration: 10 * time.Minute,
+	long:      10 * time.Minute,
 	busy:      ".timeout 30000",
 	lockWait:  40 * time.Second,
 	copyPause: 500 * time.Millisecond,

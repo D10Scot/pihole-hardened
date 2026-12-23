@@ -515,11 +515,11 @@ func TestSymlinkedDatabaseSaysWhatToDo(t *testing.T) {
 const forever = "\nSELECT count(*) FROM (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c) SELECT i FROM c);\n"
 
 // TestHangingChildIsKilled (R14): a child that hangs while the live file is locked is killed, after 1 minute, or after
-// 10 if it is a schema migration. Each case sets the other limit out of reach, so using the wrong one shows.
+// 10 if it is a schema migration or the integrity check. Each case sets the other limit out of reach, so using the wrong one shows.
 func TestHangingChildIsKilled(t *testing.T) {
 	t.Parallel()
-	if defaultLimits.locked != time.Minute || defaultLimits.migration != 10*time.Minute {
-		t.Errorf("limits %v and %v, want 1m and 10m", defaultLimits.locked, defaultLimits.migration)
+	if defaultLimits.locked != time.Minute || defaultLimits.long != 10*time.Minute {
+		t.Errorf("limits %v and %v, want 1m and 10m", defaultLimits.locked, defaultLimits.long)
 	}
 	within := func(t *testing.T, what func() error) {
 		t.Helper()
@@ -536,7 +536,7 @@ func TestHangingChildIsKilled(t *testing.T) {
 	}
 	// Long enough for the other children of a loaded machine.
 	others := func(d *DB) *DB {
-		d.limits.locked, d.limits.migration = 3*time.Second, time.Hour
+		d.limits.locked, d.limits.long = 3*time.Second, time.Hour
 		return d
 	}
 	t.Run("resync under the swap lock", func(t *testing.T) {
@@ -579,7 +579,7 @@ func TestHangingChildIsKilled(t *testing.T) {
 		live := filepath.Join(dir, "gravity.db")
 		atVersion(t, live, 18)
 		d := newDB(t, dir)
-		d.limits.locked, d.limits.migration = time.Hour, 3*time.Second
+		d.limits.locked, d.limits.long = time.Hour, 3*time.Second
 		d.migrations[19] = "BEGIN IMMEDIATE;\nUPDATE info SET value = '99' WHERE property = 'version';" + forever
 		lock := lockDB(t, d)
 		u, err := d.Recover(bg, lock)

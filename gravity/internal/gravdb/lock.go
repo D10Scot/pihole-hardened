@@ -3,7 +3,6 @@ package gravdb
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"syscall"
 )
@@ -18,7 +17,7 @@ type Lock struct{ file *os.File }
 func (d *DB) Lock() (*Lock, error) {
 	path := d.path("gravity.lock")
 	const flags = syscall.O_NOFOLLOW | syscall.O_CLOEXEC | syscall.O_NONBLOCK
-	f, err := d.openLock(path, flags)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|flags, 0o640)
 	if err != nil {
 		// flock needs no write access, so a lock file owned by someone else still serves.
 		if f, err = os.OpenFile(path, os.O_RDONLY|flags, 0); err != nil {
@@ -37,22 +36,6 @@ func (d *DB) Lock() (*Lock, error) {
 		return nil, fmt.Errorf("locking %s: %w", path, err)
 	}
 	return &Lock{file: f}, nil
-}
-
-// openLock opens the lock file for writing, creating it if need be.
-func (d *DB) openLock(path string, flags int) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|flags, 0o640)
-	if errors.Is(err, fs.ErrExist) {
-		return os.OpenFile(path, os.O_RDWR|flags, 0)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := d.own(path); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
 }
 
 // Close closes our descriptor. It does not unlock: a child still running must keep the lock.

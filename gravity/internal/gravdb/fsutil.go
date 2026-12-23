@@ -107,32 +107,22 @@ func sameContent(a, b string) bool {
 
 func atEnd(err error) bool { return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) }
 
-// own gives something we created to the owner of the database directory when we run as root, so that FTL can still
-// use it.
-func (d *DB) own(path string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	info, err := os.Stat(d.dir)
+// setMode changes the mode of a regular file through a descriptor that did not follow a link. The volume is writable
+// by the FTL process, so a name in it may have become a link since we made the file.
+func setMode(path string, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil
-	}
-	return os.Lchown(path, int(st.Uid), int(st.Gid))
-}
-
-// makeDir is MkdirAll for a directory of ours.
-func (d *DB) makeDir(path string) error {
-	if found, err := exists(path); err != nil || found {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(path, 0o750); err != nil {
-		return err
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
 	}
-	return d.own(path)
+	return f.Chmod(mode)
 }
 
 // removeFinishedJournal deletes a journal that SQLite has finished with: empty, or starting with a zero byte. It may

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 )
 
@@ -44,64 +43,6 @@ func TestModeIsKept(t *testing.T) {
 	if info, _ := os.Stat(d.Path()); info.Mode().Perm() != 0o660 {
 		t.Errorf("mode %v, want 0660", info.Mode().Perm())
 	}
-}
-
-// TestOwnedByDirectoryOwnerWhenRoot: "docker exec -u 0 ... pihole -g" must not leave files FTL cannot write. The
-// build runs its tests as root.
-func TestOwnedByDirectoryOwnerWhenRoot(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Fatal("this test needs root, as the image build has")
-	}
-	const uid, gid = 1234, 2345
-	owned := func(t *testing.T, paths ...string) {
-		t.Helper()
-		for _, path := range paths {
-			info, err := os.Lstat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if st := info.Sys().(*syscall.Stat_t); st.Uid != uid || st.Gid != gid {
-				t.Errorf("%s belongs to %d:%d, not to the directory's owner", filepath.Base(path), st.Uid, st.Gid)
-			}
-		}
-	}
-	mine := func(t *testing.T) *DB {
-		t.Helper()
-		d := newDB(t, t.TempDir())
-		if err := os.Chown(d.dir, uid, gid); err != nil {
-			t.Fatal(err)
-		}
-		return d
-	}
-	t.Run("new and updated", func(t *testing.T) {
-		d := mine(t)
-		lock := lockDB(t, d)
-		if _, err := d.Create(bg, lock); err != nil {
-			t.Fatal(err)
-		}
-		owned(t, d.Path(), d.path("gravity.lock"), d.tmpDir)
-		if _, _, err := updateLocked(d, lock, listContent); err != nil {
-			t.Fatal(err)
-		}
-		owned(t, d.Path(), d.backupDir(), d.backupPath(1))
-	})
-	t.Run("root-owned database", func(t *testing.T) {
-		d := mine(t)
-		mustSQL(t, d.Path(), script(t, "gravity.db.sql"))
-		mustUpdate(t, d)
-		owned(t, d.Path())
-	})
-	t.Run("damaged copy", func(t *testing.T) {
-		old := link
-		link = func(string, string) error { return syscall.EPERM }
-		defer func() { link = old }()
-		d := mine(t)
-		writeFile(t, d.Path(), "damaged")
-		if err := d.keepDamaged(); err != nil {
-			t.Fatal(err)
-		}
-		owned(t, d.path("gravity.db.damaged"))
-	})
 }
 
 // killEachStep runs a helper again and again, killing it (or a child) at the n-th call of one kind of system call,

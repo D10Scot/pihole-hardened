@@ -19,7 +19,7 @@ func (d *DB) Create(ctx context.Context, lock *Lock) (bool, error) {
 	if found, err := exists(d.Path()); err != nil || found {
 		return false, err
 	}
-	if err := d.makeDir(d.tmpDir); err != nil {
+	if err := os.MkdirAll(d.tmpDir, 0o750); err != nil {
 		return false, fmt.Errorf("creating the temporary directory: %w", err)
 	}
 	// With no live database there is nothing a leftover super-journal could still protect.
@@ -29,7 +29,7 @@ func (d *DB) Create(ctx context.Context, lock *Lock) (bool, error) {
 	if err := d.buildDefault(ctx, lock); err != nil {
 		return false, err
 	}
-	return d.publishNew(false)
+	return d.publishNew(nil)
 }
 
 // buildDefault makes a complete, durable database with the default list under the temporary name.
@@ -37,24 +37,26 @@ func (d *DB) buildDefault(ctx context.Context, lock *Lock) error {
 	if err := d.script(ctx, lock, d.tempPath(), d.template+"\n"+defaultList+"\n"); err != nil {
 		return fmt.Errorf("creating the gravity database: %w", err)
 	}
-	if err := os.Chmod(d.tempPath(), 0o664); err != nil {
-		return err
-	}
-	if err := d.own(d.tempPath()); err != nil {
+	if err := setMode(d.tempPath(), 0o664); err != nil {
 		return err
 	}
 	return syncPath(d.tempPath())
 }
 
-// publishNew gives the temporary database the live name. overEmpty allows it to take the place of an empty file.
-func (d *DB) publishNew(overEmpty bool) (bool, error) {
+// publishNew gives the temporary database the live name. over is the file that holds nothing and is to be replaced,
+// nil when there must be none.
+func (d *DB) publishNew(over os.FileInfo) (bool, error) {
 	// Look again right before touching a journal: beside an existing database it must stay where it is.
-	info, err := os.Lstat(d.Path())
+	now, err := os.Lstat(d.Path())
 	switch {
-	case err == nil && !(overEmpty && info.Mode().IsRegular() && info.Size() == 0):
-		return false, nil
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist):
+		if over != nil {
+			return false, nil
+		}
+	case err != nil:
 		return false, err
+	case over == nil || !os.SameFile(over, now) || now.Size() != over.Size() || !now.ModTime().Equal(over.ModTime()):
+		return false, nil
 	}
 	// SQLite would play an old journal into the new file.
 	if err := d.setAsideJournals(d.orphanName()); err != nil {

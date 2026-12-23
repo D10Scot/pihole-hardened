@@ -26,6 +26,7 @@ var (
 // TestMain fails, never skips, when an input is missing: a skipped test here would pass an untested updater.
 func TestMain(m *testing.M) {
 	actAsChildKiller()
+	actAsFake()
 	if actAsFTL() {
 		return
 	}
