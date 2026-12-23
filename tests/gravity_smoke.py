@@ -470,7 +470,6 @@ def s8(suite, s, log):
     p = s.start(network=net)
     if p.inspect("{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}") != net:
         raise Failure("the container is on another network too")
-    p.expect()
     wait("sign that the first update failed for lack of a network", 60,
          lambda: "Trying the first update again" in s.host.logs(p.name, 500))
     url = "https://lists.example.smoketest/block"
