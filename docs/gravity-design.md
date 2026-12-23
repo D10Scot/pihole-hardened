@@ -90,7 +90,7 @@ blocklist database. This file is the contract the code and its reviews are check
 **R13 Space and size.** `SQLITE_TMPDIR` is a directory on the volume (`/tmp` is too small to index 3 million domains; seen). Reserve 100 MiB: checked before each list, every 8 MiB while downloading, and before indexing with twice the temporary database on top (peaks of 1.65 times were measured). At most 5 million names per list. A list that would take the indexed database above 1 GiB counts as failed and the run continues; the estimate before parsing is twice (file bytes + 12 per name). Creating a new database (R20) is exempt from the reserve, because it needs only a few hundred kilobytes.
 - Test `TestOversizedListFailsOnlyThatList`, `TestReserveStopsDownload`, `TestCreateOnSmallVolume` (16 MB). Break: check only at the start.
 
-**R14 Time.** A child that hangs while the live file is locked is killed after 1 minute, so that writers are not blocked for longer. `-g`: downloads stop after 8 minutes, the run after 10. Scheduler and first run: 25 and 30. Lists not reached count as failed. Once the swap's lock is taken it is finished.
+**R14 Time.** A child that hangs while the live file is locked is killed after 1 minute, so that writers are not blocked for longer. Schema migrations get 10 minutes: they run once, and killing a slow one would repeat it on every run. `-g`: downloads stop after 8 minutes, the run after 10. Scheduler and first run: 25 and 30. Lists not reached count as failed. Once the swap's lock is taken it is finished.
 
 ## 4. Requirements: downloads
 
