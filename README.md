@@ -118,10 +118,11 @@ Verify before running: [docs/VERIFY.md](docs/VERIFY.md).
 run, but it takes on a repository only once `hardening.yaml` is on its default branch, which this one does not have until the
 first pull request merges. From then, under the preset at `v0.3.0`, base image, GitHub Actions, FTL, web interface and core
 (build-time only) updates are configured to arrive as pull requests. FTL, web and core bumps always wait for a person
-(`renovate.json`). FTL and web arrive separately, so whoever reviews one checks that upstream released that FTL and web pair to run together (KD-009). Upstream
-security fixes have to be watched manually until then (UD-003). Once published, a weekly rebuild picks up DHI base and library
+(`renovate.json`). They arrive separately, so whoever reviews one checks that upstream released those FTL, web and core versions to run together (KD-009). Upstream
+security fixes have to be watched manually (UD-003). Once published, a weekly rebuild picks up DHI base and library
 patches and a weekly rescan reports fixable HIGH or CRITICAL findings, but neither can see code compiled into FTL or the web's
-JavaScript (KD-003). The web interface currently ships a JavaScript library with a known HIGH advisory (UD-002).
+JavaScript (KD-003). The web interface's DataTables library is replaced at build time with 1.13.11, because the 1.10.21 that upstream
+vendors has a known HIGH advisory; its Bootstrap 3.4.1 is shipped as upstream ships it, with two medium advisories (UD-002).
 
 ## Differences from the upstream image
 
@@ -129,6 +130,7 @@ JavaScript (KD-003). The web interface currently ships a JavaScript library with
   conntrack/nftset/DBus support off.
 - No root, no `capsh`, no bash, curl, git or apk; no cron or logrotate (logs go to stderr or a bounded tmpfs).
 - No gravity, no `pihole` CLI, no PADD, no `macvendor.db` (see known-defects).
+- The web interface's DataTables JavaScript is 1.13.11 instead of the vulnerable 1.10.21 (UD-002).
 - Runs as `65532:65532`; a `/etc/pihole` volume created by the upstream image (UID 1000 or root) must be chowned first.
 
 ## Licence
@@ -136,5 +138,6 @@ JavaScript (KD-003). The web interface currently ships a JavaScript library with
 This packaging is licensed under EUPL-1.2 ([LICENSE](LICENSE)), matching upstream. Upstream
 [pi-hole/FTL](https://github.com/pi-hole/FTL) and [pi-hole/web](https://github.com/pi-hole/web) are EUPL-1.2; the image also
 contains GPL (dnsmasq fork), LGPL-or-GPL (static Alpine libraries), MIT and public-domain code. Licence texts and notices are in the
-image at `/usr/share/doc/pihole/`; the source is the public upstream tree at the commits pinned in the `Dockerfile`. Details and
+image at `/usr/share/doc/pihole/`; the source is the public upstream trees at the commits pinned in the
+`Dockerfile`, plus this repository (including `vendor-overrides/`). Details and
 the obligation-by-obligation record: [docs/LICENSING.md](docs/LICENSING.md).
