@@ -63,7 +63,7 @@ blocklist database. This file is the contract the code and its reviews are check
 - Status as upstream: 1 updated, 2 unchanged, 3 failed and cached copy used, 4 failed with nothing cached (`number` and `invalid_domains` 0).
 - A body starting (after BOM and white space) with `<!doctype`, `<html`, `<head`, `<body`, `<meta`, `<script`, `<!--` or `<?xml` is a failure. So is a body with no usable domain while a good copy exists. `Content-Type` is not used: real lists are served as `text/html`.
 - The parser gets the constant `https://list` as its source argument, never the real address. For a list fetched from a private address it gets `file:list`, which stops FTL echoing rejected lines.
-- Before parsing, run `pihole-FTL gravity|antigravity checkList <file>`: the same parser without a database. It gives the number of usable names. A crash, non-zero exit or timeout makes that download failed; a cached copy that fails is treated as absent. A failure of `parseList` after that aborts the run (it runs without a journal).
+- Before parsing, run `pihole-FTL gravity|antigravity checkList <file>`: the same parser without a database. It gives the number of usable names. A crash, non-zero exit or timeout (1 minute for each check) makes that download failed. A cached copy passed this check when it was stored, so if its check fails it is tried once more. If that fails too, the copy is deleted and the run is aborted with the old database kept: a passing fault such as a lack of memory must not drop a good list. The next run downloads the list afresh and, if that fails, goes on without it, so one list cannot stop updates for good. A failure of `parseList` after that aborts the run (it runs without a journal).
 - `checkList` prints a line per rejected name, so its output is drained and only the counts are kept.
 - Tests `TestStatusCodes`, `TestCaptivePortalKeepsCache`, `TestEmptyReplyKeepsCache`, `TestAbpAndAllowlists` (checks `info.abp_domains`), `TestParserCrashFailsOnlyThatList`. Break: replace the cache before parsing; abort the run when `checkList` fails.
 
@@ -90,7 +90,7 @@ blocklist database. This file is the contract the code and its reviews are check
 **R13 Space and size.** `SQLITE_TMPDIR` is a directory on the volume (`/tmp` is too small to index 3 million domains; seen). Reserve 100 MiB: checked before each list, every 8 MiB while downloading, and before indexing with twice the temporary database on top (peaks of 1.65 times were measured). At most 5 million names per list. A list that would take the indexed database above 1 GiB counts as failed and the run continues; the estimate before parsing is twice (file bytes + 12 per name). Creating a new database (R20) is exempt from the reserve, because it needs only a few hundred kilobytes.
 - Test `TestOversizedListFailsOnlyThatList`, `TestReserveStopsDownload`, `TestCreateOnSmallVolume` (16 MB). Break: check only at the start.
 
-**R14 Time.** A child that hangs while the live file is locked is killed after 1 minute, so that writers are not blocked for longer. `-g`: downloads stop after 8 minutes, the run after 10. Scheduler and first run: 25 and 30. Lists not reached count as failed. Once the swap's lock is taken it is finished.
+**R14 Time.** A child that hangs while the live file is locked is killed after 1 minute, so that writers are not blocked for longer. Schema migrations and the integrity check of the live file get 10 minutes: a migration runs once, and killing a slow one would repeat it on every run. `-g`: downloads stop after 8 minutes, the run after 10. Scheduler and first run: 25 and 30. One list may take 5 minutes to download, or 2 for `-g`, so that a few dead hosts do not use up the button's time. Lists not reached count as failed. Once the swap's lock is taken it is finished.
 
 ## 4. Requirements: downloads
 
@@ -119,18 +119,21 @@ blocklist database. This file is the contract the code and its reviews are check
 
 ## 5. Requirements: start, first run, scheduler
 
-**R20 Create.** If no database exists, build it under a temporary name (template plus the official image's default StevenBlack list), fsync, rename. Before the rename move any `gravity.db-journal`, `-wal` or `-shm` to `gravity.db.orphan-*` and fsync the directory: SQLite would play an old journal into the new file (seen). This and R10's damaged path are the only places that move a live journal. Used by `prepare`, `-g` and the scheduler, always under the lock.
+**R20 Create.** If no database exists, build it under a temporary name (template plus the official image's default StevenBlack list), fsync, rename. Before the rename move any `gravity.db-journal`, `-wal` or `-shm` to `gravity.db.orphan-*` and fsync the directory: SQLite would play an old journal into the new file (seen). This and R10's damaged path are the only places that move a live journal. Used by `prepare`, `-g` and the scheduler, always under the lock. An existing file that is empty, or is a sound database without any table, is replaced in the same way, but only if no backup exists or every backup is itself damaged. A backup that could not be read, or has a newer schema, stops the run and is named: later runs would otherwise rotate it away.
 - Test `TestCreateIsAtomic` (kill between schema and list row), `TestCreateRace`, `TestCreateBesideStaleJournal`. Break: create in place; leave the journal.
 
-**R21 `start`.** Run `pihole prepare` as a child and wait up to 60 s. On timeout do not kill it: exec FTL and let it finish. It waits at most 5 s for the lock. Whatever happens (failure, panic, timeout) exec `/usr/bin/pihole-FTL` with argv `/usr/bin/pihole-FTL no-daemon` and the unchanged environment. FTL re-executes `argv[0]`, so the full path matters. Start `pihole first-run` just before.
+**R37 Never as root.** With uid 0, `prepare`, `-g`, `first-run` and `scheduler` refuse and name the supported user, 65532. The volume is writable by the FTL process, so a symlink planted there would make root write or change files elsewhere (seen with `chmod`). `start` still starts FTL. The updater changes no owner and never follows a symlink when it sets a mode.
+- Test `TestRefusesRoot`, `TestModeDoesNotFollowSymlink`. Break: drop the check; use a chmod that follows links.
+
+**R21 `start`.** Run `pihole prepare` as a child and wait up to 60 s. On timeout do not kill it: exec FTL and let it finish. It waits at most 5 s for the lock, and not at all if the lock is held, no journal lies beside the database and its version reads as 21: DNS must not come up late because the scheduler is updating. Whatever happens (failure, panic, timeout) exec `/usr/bin/pihole-FTL` with argv `/usr/bin/pihole-FTL no-daemon` and the unchanged environment. FTL re-executes `argv[0]`, so the full path matters. Start `pihole first-run` just before.
 - One exception: a SIGTERM that arrives during preparation ends the container instead, because the exec would swallow the stop.
 - Test `TestStartAlwaysExecsFTL` for each failure. Break: return on a prepare error.
 
 **R22 First run.** Exits at once if `info.updated` exists, the schema version is 21, and blocking is not empty: `gravity` has a row or no block list is enabled. So a container whose network came up too late tries again at its next start (FTL cannot use a database older than 20, so an unfinished migration must be completed here). Otherwise updates, retrying from 10 s to 5 min apart for an hour. The lock is free between attempts.
 - Test `TestFirstRunReleasesLockBetweenAttempts`. Break: hold it.
 
-**R23 Scheduler.** Update at start unless the last success is under an hour old, then every 7 days plus up to 1 hour. After a failure retry from 5 min up to 6 h apart. A busy lock is a retry, not a failure. A run in which no list could be downloaded is a failure and is retried, also for the first run. SIGTERM or SIGINT: stop children and exit within 5 s, but finish a swap that has begun.
-- `scheduler-health`: healthy if the last success is under 8 days old, or the scheduler started under an hour ago.
+**R23 Scheduler.** Update at start unless the last success is under an hour old. `info.updated` counts as a success only if it is not in the future, and either no list is enabled or an enabled list has status 1 or 2: a run that used only cached copies also writes it. After that, update every 7 days plus up to 1 hour. After a failure retry from 5 min up to 6 h apart. A busy lock is a retry, not a failure. A run in which no list could be downloaded is a failure and is retried, also for the first run. SIGTERM or SIGINT: stop children and exit within 5 s, but finish a swap that has begun.
+- `scheduler-health`: healthy if the last success, by the same rule, is under 8 days old, or the scheduler started under an hour ago.
 - `start` records FTL's `files.gravity` in `/etc/pihole/gravity.path`. If that or the caller's own setting is not `/etc/pihole/gravity.db`, `-g` and the scheduler fail and say so.
 - Test with an injected clock. Break: reset the backoff on every attempt.
 
@@ -164,6 +167,7 @@ Not covered here: a real Pi, SD cards, NFS, and the web pages in a browser (chec
 ## 8. Differences from the official image
 
 - Not supported: every `pihole` command except the update; `-g -r recover`, `-r recreate`, `-t`, `-u`, `-n`, `-a`; other values of `files.gravity` and `files.gravity_tmp`; `file:`, `ftp:`, `ftps:`, `sftp:`; proxy variables; DHCP-era `list.*` files outside `listsCache`.
+- Updates refuse to run as root.
 - Plain `http` lists need an opt-in. HTML replies, oversized lists and refused addresses count as failed downloads.
 - No `gravity_old.db`. Backups are taken before the run instead of after it, so edits made during a run are in the live database but not in that run's backup.
 - No 120 s wait for DNS. The first run and the scheduler retry; the button reports failure and keeps the old list.
