@@ -34,8 +34,8 @@ blocklist database. This file is the contract the code and its reviews are check
 
 **R02 Recover first, then clean.** Under the lock, before deleting anything: open the live file read-write in SQLite and read a real table, so a hot journal is rolled back. Only then delete `gravity.db_temp*` and unfinished downloads. Never delete `gravity.db-journal` or `gravity.db-wal`.
 - Use `.timeout 30000`. BUSY or an I/O error aborts the run. SQLITE_CORRUPT or SQLITE_NOTADB here, or in R03 or R04, marks the live file as *suspect*. It counts as damaged only if every byte of the file can be read (otherwise it is an I/O error: abort, because a failing disk looks like corruption to SQLite) and a full `integrity_check` does not say ok. Damaged: skip R03 and R04 and go to the backups in R05. A suspect file that passes both aborts the run.
-- A zero-byte `gravity.db` counts as damaged; with no usable backup it is treated as missing (R20). A file without an `info` table counts as damaged.
-- **A live database that passes `integrity_check` is never replaced from a backup.**
+- Decide in this order. (1) Size 0, tested before SQLite opens the file, because merely reading an empty database deletes the journal beside it: damaged, and with no usable backup treated as missing (R20). (2) No `info` table, or no version in it, asked of `sqlite_schema` and not taken from an error text: damaged. (3) The two checks above.
+- **Any other live database that passes `integrity_check` is never replaced from a backup.**
 - Why: `gravity_copy.sql` can write to the live file, and SQLite then commits both files through a super-journal named after the temporary one. Deleting that first makes SQLite skip the rollback. Reproduced: 140 of 3,001 orphan rows left and a damaged index.
 - Test `TestKillInsideCopyCommitThenRecover`: strace kills `pihole-FTL` inside the commit of upstream's copy script with orphan rows present, then the start of a new run must leave the live file passing `integrity_check` with either all or none of the orphans. It skips R04 on purpose, because an import can create new orphans after R04. Trace once with `strace -f -P <live file> -e trace=pwrite64,pwritev2` to count the N writes to the live file; N must be at least 3. Kill at each of 1 to N. As a control in the same test, repeat every point with `gravity.db_temp*` deleted first, and require at least one of those to fail `integrity_check`. If the control never fails, the test fails, because it no longer reaches the dangerous window. Break: delete `gravity.db_temp*` before the recovery read.
 
@@ -48,6 +48,8 @@ blocklist database. This file is the contract the code and its reviews are check
 **R05 Temporary database.** `gravity.db_temp` from the template, then `gravity_copy.sql`.
 - If the copy fails and the full `integrity_check` of the live file is clean, start again from the template and use `gravity_resync.sql`, which runs without foreign keys and gave the same result as the copy script. No backup is needed. (`quick_check` is not enough: it passed on damaged indexes.) If that route fails too, abort and keep the live file: its lists still block, and a backup would silently undo the user's edits.
 - If the live file is damaged, try backups 1 to 10, each into a fresh template. Work on a private copy of the backup, migrated first if its version is below 21. The path in the script is replaced, and the run fails unless it occurs exactly once. Record the backup's time in `info.gravity_restored`, as upstream does, and say so in the output.
+- A backup that cannot be read is reported and the next one is tried. Only a full disk or a write error ends the search.
+- An edit through the API can make the copy fail with BUSY at once: repeat it a few times from a fresh template.
 - Nothing works: exit 1, live file kept.
 - Tests `TestForeignKeyViolationKeepsLiveData`, `TestDamagedLiveRestoresNewestGoodBackup`, `TestNoBackupKeepsLive`. Break: use the backup although the live file is readable.
 
@@ -65,7 +67,7 @@ blocklist database. This file is the contract the code and its reviews are check
 - `checkList` prints a line per rejected name, so its output is drained and only the counts are kept.
 - Tests `TestStatusCodes`, `TestCaptivePortalKeepsCache`, `TestEmptyReplyKeepsCache`, `TestAbpAndAllowlists` (checks `info.abp_domains`), `TestParserCrashFailsOnlyThatList`. Break: replace the cache before parsing; abort the run when `checkList` fails.
 
-**R09 Finish.** `info.updated`, both indexes with upstream's definitions, `gravity_count` and `antigravity_count`, `PRAGMA analysis_limit=1000; ANALYZE`, full `integrity_check`, version is 21. If at least one list is enabled, every enabled list ended without domains, and the live database has some, abort. A live database that cannot be read counts as having some.
+**R09 Finish.** `info.updated`, both indexes with upstream's definitions, `gravity_count` and `antigravity_count`, `PRAGMA analysis_limit=1000; ANALYZE`, full `integrity_check`, version is 21. If at least one block list is enabled, the new `gravity` table is empty and the live one is not, abort. An allowlist that still works does not count. A live database that cannot be read counts as having some.
 - Test `TestAllFailedNeverEmptiesBlocking`, `TestCorruptTempNeverSwapped`, `TestAllListsDisabledIsNotAnError`. Break: remove each guard.
 
 **R10 Swap.**
@@ -74,11 +76,11 @@ blocklist database. This file is the contract the code and its reviews are check
 3. Run `gravity_resync.sql`. Any error aborts and keeps the old database (upstream swaps anyway).
 4. fsync the temporary database. Abort if `gravity.db-journal`, `gravity.db-wal` or `gravity.db_temp-journal` exists, or if the live path is no longer the file the session opened.
 5. `rename` over the live file, fsync the directory, end the session.
-- A `gravity.db-journal` that is empty or starts with a zero byte is one SQLite has already finished with. With the lock held it may be removed; any other journal aborts.
+- A `gravity.db-journal` that is empty or starts with a zero byte is one SQLite has already finished with. With the lock held (never on the path without it) it may be removed, if it is a regular file; any other journal aborts. A WAL file aborts with a message naming the cause.
 - FTL waits 1 s for the lock, then the API returns an error. Print how long the lock was held.
 - An API write waiting for the lock fails with "attempt to write a readonly database" (SQLite's moved-file check) and is not lost silently.
-- After a restore from backup the damaged file cannot be resynced: hard-link it to `gravity.db.damaged` (copy and fsync if hard links are unsupported), move its journal alongside, then rename. Replace an older `gravity.db.damaged` only then. Take the lock here too; continue without it only on SQLITE_NOTADB, when FTL cannot write either. Say that edits made since the backup are lost.
-- Tests `TestEditDuringRunSurvives`, `TestWriterWaitingOnSwapFailsLoudly`, `TestTeleporterStyleReplaceDuringRun`, `TestResyncFailureKeepsOld`, `TestKillAtEachStep`. Break: remove the lock session; ignore the resync status.
+- After a restore from backup the damaged file cannot be resynced: hard-link it to `gravity.db.damaged` (copy and fsync if hard links are unsupported), move its journal alongside, then rename. Replace an older `gravity.db.damaged` only then. Take the lock here too; continue without it only on SQLITE_NOTADB or SQLITE_CORRUPT (a truncated file), when FTL cannot write either, and for a zero-byte file never open the session: it would create and delete a journal under the live name. Say that edits made since the backup are lost.
+- Tests `TestEditDuringRunSurvives`, `TestWriterWaitingOnSwapFailsLoudly`, `TestTeleporterStyleReplaceDuringRun`, `TestResyncFailureKeepsOld`, `TestTruncatedLiveIsRestored`, `TestWriterBeforeLock`, `TestSyncOrder` (strace), `TestKillAtEachStep` (kills each child separately, because strace counts per process). Break: remove the lock session; ignore the resync status; run the resync before taking the lock.
 
 **R11 Leave no mess.** After success remove cache files of lists that are no longer enabled, and unfinished files. After failure remove only unfinished files.
 
@@ -88,7 +90,7 @@ blocklist database. This file is the contract the code and its reviews are check
 **R13 Space and size.** `SQLITE_TMPDIR` is a directory on the volume (`/tmp` is too small to index 3 million domains; seen). Reserve 100 MiB: checked before each list, every 8 MiB while downloading, and before indexing with twice the temporary database on top (peaks of 1.65 times were measured). At most 5 million names per list. A list that would take the indexed database above 1 GiB counts as failed and the run continues; the estimate before parsing is twice (file bytes + 12 per name). Creating a new database (R20) is exempt from the reserve, because it needs only a few hundred kilobytes.
 - Test `TestOversizedListFailsOnlyThatList`, `TestReserveStopsDownload`, `TestCreateOnSmallVolume` (16 MB). Break: check only at the start.
 
-**R14 Time.** `-g`: downloads stop after 8 minutes, the run after 10. Scheduler and first run: 25 and 30. Lists not reached count as failed. Once the swap's lock is taken it is finished.
+**R14 Time.** A child that hangs while the live file is locked is killed after 1 minute, so that writers are not blocked for longer. `-g`: downloads stop after 8 minutes, the run after 10. Scheduler and first run: 25 and 30. Lists not reached count as failed. Once the swap's lock is taken it is finished.
 
 ## 4. Requirements: downloads
 
