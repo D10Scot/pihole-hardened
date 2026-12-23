@@ -13,7 +13,7 @@ import (
 
 // syncPath flushes a file through its own descriptor, or a directory so that a rename in it survives power loss.
 func syncPath(path string) error {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
@@ -82,12 +82,12 @@ func copyFile(src, dst string) error {
 
 // sameContent compares two files. Anything that cannot be read is different.
 func sameContent(a, b string) bool {
-	fa, err := os.Open(a)
+	fa, err := openRegular(a)
 	if err != nil {
 		return false
 	}
 	defer fa.Close()
-	fb, err := os.Open(b)
+	fb, err := openRegular(b)
 	if err != nil {
 		return false
 	}
@@ -106,6 +106,19 @@ func sameContent(a, b string) bool {
 }
 
 func atEnd(err error) bool { return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) }
+
+// openRegular opens a regular file for reading. A link is not followed and a pipe is not waited for.
+func openRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.Join(err, fmt.Errorf("%s is not a regular file", path))
+	}
+	return f, nil
+}
 
 // setMode changes the mode of a regular file through a descriptor that did not follow a link. The volume is writable
 // by the FTL process, so a name in it may have become a link since we made the file.

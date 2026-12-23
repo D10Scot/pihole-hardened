@@ -27,6 +27,9 @@ var ErrCopyFailed = errors.New("the gravity database could not be copied; it was
 type SkippedBackup struct {
 	Number int
 	Err    error
+	// Kept is where the file is now, when it was moved out of the rotation so that later runs cannot push it out.
+	// Empty when it was left where it was.
+	Kept string
 }
 
 // Restore says which backup the new database came from.
@@ -182,11 +185,6 @@ func (d *DB) matchMode(path string) error {
 
 // integrity reports whether the full integrity check is clean. An error means the question could not be answered.
 func (u *Update) integrity(ctx context.Context, path string) (bool, error) {
-	if path == u.db.Path() {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, u.db.limits.long)
-		defer cancel()
-	}
 	res, err := u.db.shell(ctx, u.lock, path, 0, "PRAGMA integrity_check;")
 	switch {
 	case err == nil:
@@ -230,6 +228,10 @@ func (u *Update) restoreOrRecreate(ctx context.Context) error {
 			return fmt.Errorf("%w; no new database was made, because backup %s may still hold your settings: %w",
 				err, u.db.backupPath(s.Number), s.Err)
 		}
+	}
+	// Before the live name holds a database again: from then on runs succeed, and rotate.
+	if err := u.keepSkipped(); err != nil {
+		return err
 	}
 	return u.recreate(ctx, live)
 }
@@ -295,12 +297,20 @@ func (u *Update) restore(ctx context.Context) error {
 			continue
 		}
 		u.Restored = &Restore{Number: n, Time: info.ModTime()}
+		if err := u.keepSkipped(); err != nil {
+			return err
+		}
 		return u.recordRestore(ctx)
 	}
 	return ErrNoUsableDatabase
 }
 
-var errUnsound = errors.New("the backup fails the integrity check")
+// errUnsound is a backup that is damaged, in one of two ways. Only such a backup lets a new database be made.
+var (
+	errUnsound     = errors.New("the backup is damaged")
+	errFailsCheck  = fmt.Errorf("%w: it fails the integrity check", errUnsound)
+	errVersionless = fmt.Errorf("%w: it records no schema version", errUnsound)
+)
 
 // writing marks a failure of a step that writes, where an I/O error is not about the backup.
 type writing struct{ err error }
@@ -346,12 +356,12 @@ func (u *Update) restoreFrom(ctx context.Context, n int) error {
 		return err
 	}
 	if !clean {
-		return errUnsound
+		return errFailsCheck
 	}
 	if found, err := u.hasVersion(ctx, private); err != nil {
 		return err
 	} else if !found {
-		return errUnsound
+		return errVersionless
 	}
 	if err := d.migrate(ctx, u.lock, private); err != nil {
 		return writing{err}

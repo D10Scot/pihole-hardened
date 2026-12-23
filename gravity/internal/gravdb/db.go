@@ -30,8 +30,8 @@ const (
 // limits are how long a run waits. They belong to the DB so that a test can shorten its own.
 type limits struct {
 	// locked bounds every child that can hold a lock on the live file, so that a hanging one does not keep writers
-	// out for long. A schema migration and the integrity check of the live file have long instead: they are slow on a
-	// large database, and killing one that is only slow would repeat on every run.
+	// out for long. A schema migration and every read of the live file have long instead: they can be slow on a large
+	// database, and killing one that is only slow would repeat on every run.
 	locked, long time.Duration
 	// busy is how long every statement waits for another connection's lock, in the shell's words.
 	busy string
@@ -163,6 +163,13 @@ func (d *DB) run(ctx context.Context, lock *Lock, c ftl.Command) (ftl.Result, er
 func (d *DB) shell(ctx context.Context, lock *Lock, db string, maxOutput int, sql ...string) (ftl.Result, error) {
 	if _, err := regularFile(db); err != nil {
 		return ftl.Result{}, err
+	}
+	// A read of the live file can hang, on a pipe in place of a journal for one, and an orphaned child keeps the run
+	// lock. The limit is the long one: the first read may have a hot journal to roll back.
+	if db == d.Path() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d.limits.long)
+		defer cancel()
 	}
 	args := append([]string{"sqlite3", "-ni", db, d.limits.busy}, sql...)
 	res, err := d.run(ctx, lock, ftl.Command{Args: args, MaxStdout: maxOutput})

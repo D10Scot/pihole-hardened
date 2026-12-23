@@ -6,18 +6,294 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// --- reads and special files -------------------------------------------------
+
+// returns runs what and fails if it has not come back in time.
+func returns(t *testing.T, what func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); what() }()
+	select {
+	case <-done:
+	case <-time.After(40 * time.Second):
+		t.Fatal("it hangs")
+	}
+}
+
+// Every read of the live file is limited, each made to hang in turn.
+func TestLiveReadsAreLimited(t *testing.T) {
+	t.Parallel()
+	reads := map[string]struct {
+		sql  string
+		read func(u *Update) error
+	}{
+		"schema version": {versionQuery, func(u *Update) error {
+			_, err := u.db.version(bg, u.lock, u.db.Path())
+			return err
+		}},
+		"version present": {"name = 'info'", func(u *Update) error {
+			_, err := u.hasVersion(bg, u.db.Path())
+			return err
+		}},
+		"table count": {tableCount, func(u *Update) error {
+			_, _, err := u.liveIsBare(bg)
+			return err
+		}},
+		// guardBlocking takes a failed read as "has domains".
+		"anything blocked": {anyBlocked, func(u *Update) error {
+			err := u.guardBlocking(bg)
+			if errors.Is(err, ErrWouldEmptyBlocking) {
+				return context.DeadlineExceeded
+			}
+			return err
+		}},
+	}
+	for name, r := range reads {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := newDB(t, userDir(t))
+			u := built(t, d)
+			d.limits.long = 3 * time.Second
+			fake(t, d, "hang:"+r.sql)
+			returns(t, func() {
+				if err := r.read(u); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("err = %v, want the limit", err)
+				}
+			})
+		})
+	}
+}
+
+// A pipe in place of the journal is refused before SQLite waits on it.
+func TestJournalThatIsNoFileIsRefused(t *testing.T) {
+	t.Parallel()
+	d := newDB(t, userDir(t))
+	if err := syscall.Mkfifo(d.Path()+"-journal", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock := lockDB(t, d)
+	ctx, cancel := context.WithTimeout(bg, 20*time.Second)
+	defer cancel()
+	_, err := d.Recover(ctx, lock)
+	if err == nil || !strings.Contains(err.Error(), "gravity.db-journal is not a regular file") {
+		t.Errorf("Recover = %v, want the journal refused at once", err)
+	}
+}
+
+// The flush, the comparison and the mode change neither wait on a pipe nor take it, or a link, for a file.
+func TestSpecialFilesAreNotTaken(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	empty := writeFile(t, filepath.Join(dir, "empty"), "")
+	same := writeFile(t, filepath.Join(dir, "same"), "content")
+	other := writeFile(t, filepath.Join(dir, "other"), "content")
+	pipe, link := filepath.Join(dir, "pipe"), filepath.Join(dir, "link")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(same, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("flush", func(t *testing.T) {
+		returns(t, func() { _ = syncPath(pipe) })
+	})
+	t.Run("compare", func(t *testing.T) {
+		returns(t, func() {
+			if !sameContent(same, other) {
+				t.Error("two equal files differ")
+			}
+			if sameContent(empty, pipe) || sameContent(pipe, empty) {
+				t.Error("a pipe was taken for an empty file")
+			}
+			if sameContent(link, other) || sameContent(other, link) {
+				t.Error("a link was followed")
+			}
+		})
+	})
+	t.Run("mode", func(t *testing.T) {
+		returns(t, func() {
+			if err := setMode(pipe, 0o664); err == nil {
+				t.Error("the mode of a pipe was set")
+			}
+		})
+		if info, _ := os.Lstat(pipe); info.Mode().Perm() != 0o600 {
+			t.Errorf("the pipe has mode %v", info.Mode().Perm())
+		}
+	})
+}
+
+// --- what becomes of backups and of the replaced file -------------------------
+
+const precious = "SELECT count(*) FROM domainlist WHERE domain = 'precious.example';"
+
+func preciousBackup(t *testing.T, dir string, n int) string {
+	t.Helper()
+	return oneBackup(t, dir, n, "INSERT INTO domainlist (type, domain) VALUES (1, 'precious.example');")
+}
+
+// A backup that was passed over survives all later runs, whether the run went on from another one or from none.
+func TestSkippedBackupLeavesTheRotation(t *testing.T) {
+	t.Parallel()
+	newer := func(t *testing.T, path string) {
+		mustSQL(t, path, "UPDATE info SET value = '22' WHERE property = 'version';")
+	}
+	versionless := func(t *testing.T, path string) { mustSQL(t, path, "DELETE FROM info WHERE property = 'version';") }
+	for name, c := range map[string]struct {
+		spoil   func(*testing.T, string)
+		another bool
+		why     string
+	}{
+		"restored from an older one": {newer, true, "newer than"},
+		"recreated":                  {versionless, false, "it records no schema version"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			c.spoil(t, preciousBackup(t, dir, 1))
+			if c.another {
+				oneBackup(t, dir, 2, userData)
+			}
+			d := newDB(t, dir)
+			writeFile(t, d.Path(), "")
+			u := mustUpdate(t, d)
+			if len(u.Skipped) != 1 || u.Skipped[0].Kept != d.skippedPath(1) {
+				t.Fatalf("Skipped = %+v, want it named", u.Skipped)
+			}
+			if msg := u.Skipped[0].Err.Error(); !strings.Contains(msg, c.why) || strings.Contains(msg, "integrity") {
+				t.Errorf("reason %q", msg)
+			}
+			for range backupCount + 1 {
+				mustUpdate(t, d)
+			}
+			if got := mustSQL(t, d.skippedPath(1), precious); got != "1" {
+				t.Error("the passed-over backup was lost")
+			}
+		})
+	}
+}
+
+// Only the newest two are kept, and an empty or damaged-beyond-being-a-file entry is left where it is.
+func TestSkippedBackupsAreBounded(t *testing.T) {
+	t.Parallel()
+	d := newDB(t, t.TempDir())
+	if err := os.MkdirAll(d.backupDir(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	skip := func(contents ...string) *Update {
+		u := &Update{db: d}
+		for i, c := range contents {
+			writeFile(t, d.backupPath(i+1), c)
+			u.Skipped = append(u.Skipped, SkippedBackup{Number: i + 1})
+		}
+		if err := u.keepSkipped(); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	kept := func(want ...string) {
+		t.Helper()
+		var got []string
+		paths, _ := filepath.Glob(filepath.Join(d.backupDir(), "gravity.db.skipped.*"))
+		for _, p := range paths {
+			got = append(got, readFile(t, p))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("kept %q, want %q", got, want)
+		}
+	}
+	u := skip("", "a", "b", "c")
+	kept("a", "b")
+	if u.Skipped[0].Kept != "" || u.Skipped[1].Kept != d.skippedPath(1) || u.Skipped[3].Kept != "" {
+		t.Errorf("Skipped = %+v", u.Skipped)
+	}
+	skip("d")
+	kept("d", "a")
+	skip("e", "f", "g")
+	kept("e", "f")
+}
+
+// A damaged backup does not make the newer one behind it expendable.
+func TestEverySkippedBackupIsLookedAt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	damageHeader(t, oneBackup(t, dir, 1, userData))
+	mustSQL(t, oneBackup(t, dir, 2, userData), "UPDATE info SET value = '22' WHERE property = 'version';")
+	d := newDB(t, dir)
+	writeFile(t, d.Path(), "")
+	_, u, err := update(d, listContent)
+	if !errors.Is(err, ErrNoUsableDatabase) || u.Recreated || !errors.Is(err, ErrNewerSchema) {
+		t.Errorf("err=%v Recreated=%v, want backup 2 to stop the run", err, u.Recreated)
+	}
+	if !present(d.backupPath(1)) || !present(d.backupPath(2)) || present(d.skippedPath(1)) {
+		t.Error("a run that stopped moved a backup")
+	}
+}
+
+// zeroSchema leaves a full database that lists no table: its schema page is emptied.
+func zeroSchema(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteAt([]byte{0x0d, 0, 0, 0, 0, 0, 0, 0}, 100); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := trySQL(path, tableCount); err != nil || got != "0" {
+		t.Fatalf("the fixture no longer shows no tables: %q %v", got, err)
+	}
+}
+
+// Showing no table is not the same as holding none: the integrity check tells them apart.
+func TestZeroedSchemaIsNotRecreated(t *testing.T) {
+	t.Parallel()
+	dir := userDir(t)
+	live := filepath.Join(dir, "gravity.db")
+	zeroSchema(t, live)
+	before := readFile(t, live)
+	_, u, err := update(newDB(t, dir), listContent)
+	if !errors.Is(err, ErrNoUsableDatabase) || u.Recreated || readFile(t, live) != before {
+		t.Errorf("err=%v Recreated=%v: a full database was replaced", err, u.Recreated)
+	}
+}
+
+// A file that holds nothing does not push out an earlier damaged one; one that only looks so is kept.
+func TestTablelessLiveKeepsEarlierDamaged(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		spoil func(*testing.T, string)
+		keeps bool
+	}{"no tables": {bare["no tables"], true}, "zeroed schema": {zeroSchema, false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := userDir(t)
+			oneBackup(t, dir, 1, userData)
+			d := newDB(t, dir)
+			c.spoil(t, d.Path())
+			writeFile(t, d.path("gravity.db.damaged"), "an earlier damaged database")
+			mustUpdate(t, d)
+			if kept := readFile(t, d.path("gravity.db.damaged")) == "an earlier damaged database"; kept != c.keeps {
+				t.Errorf("earlier damaged file kept: %v, want %v", kept, c.keeps)
+			}
+		})
+	}
+}
 
 // --- a stand-in for pihole-FTL that misbehaves on purpose ---------------------
 
 const fakeName = "ftlfake"
 
-// actAsFake runs the real program, except as the file "how" beside it says: "hang-integrity" never answers the
-// integrity check of the live file, "link:<target>" puts a link to target where the temporary database was, as a
-// process that controls the volume could at any moment.
+// actAsFake runs the real program, except as the file "how" beside it says: "hang:<text>" never answers a call on the
+// live file with that text in its arguments, "link:<target>" puts a link to target where the temporary database was, as
+// a process that controls the volume could at any moment.
 func actAsFake() {
 	if filepath.Base(os.Args[0]) != fakeName {
 		return
@@ -29,7 +305,8 @@ func actAsFake() {
 		fail("the fake is not set up")
 	}
 	args := strings.Join(os.Args[1:], " ")
-	if string(how) == "hang-integrity" && strings.Contains(args, "/gravity.db ") && strings.Contains(args, "integrity_check") {
+	text, hang := strings.CutPrefix(string(how), "hang:")
+	if hang && strings.Contains(args, "/gravity.db ") && strings.Contains(args, text) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		<-ctx.Done()
@@ -122,7 +399,7 @@ func TestLiveIntegrityCheckHasTheLongLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fake(t, d, "hang-integrity")
+	fake(t, d, "hang:integrity_check")
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(bg, 40*time.Second)
 	defer cancel()
@@ -193,7 +470,7 @@ func TestUnusableBackupStopsRecreate(t *testing.T) {
 	}
 }
 
-// Backups that are damaged hold nothing to lose.
+// Damaged backups do not stop a new database from being made; those with content are kept aside.
 func TestDamagedBackupsDoNotStopRecreate(t *testing.T) {
 	t.Parallel()
 	for kind, spoilLive := range bare {
@@ -212,6 +489,9 @@ func TestDamagedBackupsDoNotStopRecreate(t *testing.T) {
 			}
 			if got := mustSQL(t, d.Path(), created); got != complete {
 				t.Errorf("new database:\n%s", got)
+			}
+			if !present(d.skippedPath(1)) || !present(d.skippedPath(2)) || !present(d.backupPath(4)) {
+				t.Error("the newest damaged backups were not kept aside")
 			}
 		})
 	}

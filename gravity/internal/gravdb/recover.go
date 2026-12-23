@@ -2,7 +2,9 @@ package gravdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 )
@@ -55,6 +57,13 @@ func (u *Update) recoverLive(ctx context.Context) error {
 	d := u.db
 	info, err := d.liveInfo()
 	if err != nil {
+		return err
+	}
+	// SQLite would wait for ever to open a pipe in its place.
+	journal := d.Path() + "-journal"
+	if j, err := os.Lstat(journal); err == nil && !j.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file: remove it", journal)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	// Tested before SQLite opens it: merely reading an empty database deletes the journal beside it.
