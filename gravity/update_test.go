@@ -430,3 +430,41 @@ func TestFilesGravityElsewhereFails(t *testing.T) {
 		refused(t, f)
 	})
 }
+
+// After a successful run only the copies of enabled lists stay.
+func TestCacheOfADisabledListIsRemoved(t *testing.T) {
+	f := newFixture(t)
+	f.create()
+	f.body("/a", "a.example\n")
+	f.body("/b", "b.example\n")
+	f.lists(listRow{id: 1, path: "/a"}, listRow{id: 2, path: "/b"})
+	f.mustUpdate()
+	copies := func() string {
+		names, _ := filepath.Glob(filepath.Join(f.a.dir, "listsCache", "list.*.domains"))
+		for i := range names {
+			names[i] = filepath.Base(names[i])
+		}
+		return strings.Join(names, " ")
+	}
+	f.expect("copies", copies(), "list.1.domains list.2.domains")
+	f.sql("UPDATE adlist SET enabled = 0 WHERE id = 2;")
+	f.mustUpdate()
+	f.expect("copies", copies(), "list.1.domains")
+}
+
+func TestTimeBudgets(t *testing.T) {
+	got := production().timing
+	for name, c := range map[string][2]time.Duration{
+		"button run":           {got.buttonRun, 10 * time.Minute},
+		"button downloads":     {got.buttonDownloads, 8 * time.Minute},
+		"background run":       {got.backgroundRun, 30 * time.Minute},
+		"background downloads": {got.backgroundDownloads, 25 * time.Minute},
+		"wait for prepare":     {got.prepareWait, 60 * time.Second},
+		"prepare's lock wait":  {got.lockWait, 5 * time.Second},
+		"shutdown":             {got.stopWait, 5 * time.Second},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("%s is %s, want %s", name, c[0], c[1])
+		}
+	}
+}
