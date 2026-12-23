@@ -475,7 +475,9 @@ func privateFailures() map[string]func(*env, *Config) {
 			e.serve(privA, stall)
 		},
 		"list timeout": func(e *env, c *Config) {
-			c.Limits.ListTimeout = 50 * time.Millisecond
+			// Not shorter: a deadline that passes before the address has been
+			// judged says, rightly, only that time ran out.
+			c.Limits.ListTimeout = 3 * time.Second
 			e.serve(privA, stall)
 		},
 		"TLS": func(e *env, c *Config) {
