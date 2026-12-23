@@ -277,13 +277,53 @@ func TestTablelessLiveKeepsEarlierDamaged(t *testing.T) {
 			dir := userDir(t)
 			oneBackup(t, dir, 1, userData)
 			d := newDB(t, dir)
+			if c.keeps { // made from nothing: userDir left a full database, which the other case zeroes
+				if err := os.Remove(d.Path()); err != nil {
+					t.Fatal(err)
+				}
+			}
 			c.spoil(t, d.Path())
 			writeFile(t, d.path("gravity.db.damaged"), "an earlier damaged database")
-			mustUpdate(t, d)
+			if u := mustUpdate(t, d); u.Restored == nil {
+				t.Fatal("the backup was not restored")
+			}
 			if kept := readFile(t, d.path("gravity.db.damaged")) == "an earlier damaged database"; kept != c.keeps {
 				t.Errorf("earlier damaged file kept: %v, want %v", kept, c.keeps)
 			}
 		})
+	}
+}
+
+// When it cannot be told whether the file holds anything, neither it nor the earlier damaged one is replaced.
+func TestSwapStopsWhenTheOldFileCannotBeRead(t *testing.T) {
+	t.Parallel()
+	dir := userDir(t)
+	oneBackup(t, dir, 1, userData)
+	d := newDB(t, dir)
+	if err := os.Remove(d.Path()); err != nil {
+		t.Fatal(err)
+	}
+	bare["no tables"](t, d.Path())
+	writeFile(t, d.path("gravity.db.damaged"), "an earlier damaged database")
+	u := built(t, d)
+	if u.Restored == nil {
+		t.Fatal("the backup was not restored")
+	}
+	if err := ingest(u, listContent); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Finish(bg); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, d.Path())
+	d.limits.long = 3 * time.Second
+	fake(t, d, "hang:"+tableCount)
+	_, err := u.Swap(bg)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Swap = %v, want the failed read", err)
+	}
+	if readFile(t, d.Path()) != before || readFile(t, d.path("gravity.db.damaged")) != "an earlier damaged database" {
+		t.Error("a file was replaced")
 	}
 }
 

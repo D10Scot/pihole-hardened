@@ -42,6 +42,15 @@ func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 	if err != nil {
 		return result, fmt.Errorf("nothing was replaced: %w", err)
 	}
+	// A file that holds nothing, empty or without any table, is not kept when a backup replaces it: it would push out
+	// a damaged file that does hold something. Asked before the lock, as the check of a large file takes long, and
+	// checkBeforeRename sees to it that the file is still the same.
+	nothing := original.Size() == 0
+	if u.Restored != nil && !nothing {
+		if nothing, _, err = u.liveIsBare(ctx); err != nil {
+			return result, fmt.Errorf("nothing was replaced: reading %s: %w", d.Path(), err)
+		}
+	}
 	var session *ftl.Session
 	// No session on an empty file: opening it would create and delete a journal under the live name.
 	switch {
@@ -58,7 +67,7 @@ func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 	}
 	held, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.limits.locked)
 	defer cancel()
-	if err := u.replace(held, session, original); err != nil {
+	if err := u.replace(held, session, original, nothing); err != nil {
 		return result, err
 	}
 	u.finished = false
@@ -104,7 +113,7 @@ func (u *Update) lockLive(ctx context.Context) (*ftl.Session, error) {
 }
 
 // replace does everything that happens under the lock, up to and including the rename.
-func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.FileInfo) error {
+func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.FileInfo, nothing bool) error {
 	d := u.db
 	// A restored database did not come from the live file, and a damaged one cannot be read for changes.
 	if u.Restored == nil {
@@ -127,30 +136,19 @@ func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.
 	if err := u.checkBeforeRename(ctx, session, original); err != nil {
 		return err
 	}
-	if u.Restored != nil {
-		if err := u.putAway(ctx); err != nil {
-			return err
+	if u.Restored != nil && !nothing {
+		if err := d.keepDamaged(); err != nil {
+			return fmt.Errorf("keeping the damaged database: %w", err)
+		}
+	}
+	// Nothing was kept of such a file, so its journals are cleared here, as for a new database.
+	if nothing {
+		if err := d.setAsideJournals(d.orphanName()); err != nil {
+			return fmt.Errorf("setting aside the journals of the old database: %w", err)
 		}
 	}
 	if err := os.Rename(d.tempPath(), d.Path()); err != nil {
 		return fmt.Errorf("replacing the gravity database: %w", err)
-	}
-	return nil
-}
-
-// putAway deals with the file that a restored backup is about to replace. One that holds nothing, empty or without any
-// table, is not kept: it would push out a damaged file that does hold something. Its journals are still cleared, as
-// for a new database. When that cannot be told, the file is kept.
-func (u *Update) putAway(ctx context.Context) error {
-	d := u.db
-	if nothing, _, err := u.liveIsBare(ctx); err == nil && nothing {
-		if err := d.setAsideJournals(d.orphanName()); err != nil {
-			return fmt.Errorf("setting aside the journals of the old database: %w", err)
-		}
-		return nil
-	}
-	if err := d.keepDamaged(); err != nil {
-		return fmt.Errorf("keeping the damaged database: %w", err)
 	}
 	return nil
 }
