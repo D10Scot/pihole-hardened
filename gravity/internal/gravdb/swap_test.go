@@ -26,6 +26,7 @@ const liveDomains = "SELECT domain FROM gravity ORDER BY domain;"
 
 // TestEditDuringRunSurvives (R10).
 func TestEditDuringRunSurvives(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, userDir(t))
 	u := finished(t, d)
 	mustSQL(t, d.Path(), edits)
@@ -95,6 +96,7 @@ func replaceLive(t *testing.T, d *DB) {
 
 // TestTeleporterStyleReplaceDuringRun (R10).
 func TestTeleporterStyleReplaceDuringRun(t *testing.T) {
+	t.Parallel()
 	const imported = "SELECT count(*) FROM domainlist WHERE domain = 'imported.example';"
 	t.Run("before the lock", func(t *testing.T) {
 		d := newDB(t, userDir(t))
@@ -122,6 +124,7 @@ func TestTeleporterStyleReplaceDuringRun(t *testing.T) {
 
 // TestResyncFailureKeepsOld (R10): upstream swaps regardless; we must not.
 func TestResyncFailureKeepsOld(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, userDir(t))
 	u := finished(t, d)
 	mustSQL(t, d.Path(), "ALTER TABLE adlist ADD COLUMN surprise TEXT;")
@@ -133,6 +136,7 @@ func TestResyncFailureKeepsOld(t *testing.T) {
 }
 
 func TestSwapRefusesJournals(t *testing.T) {
+	t.Parallel()
 	for name, path := range map[string]func(*DB) string{
 		"live journal":      func(d *DB) string { return d.Path() + "-journal" },
 		"live wal":          func(d *DB) string { return d.Path() + "-wal" },
@@ -155,6 +159,7 @@ func TestSwapRefusesJournals(t *testing.T) {
 
 // TestLostLockAbortsSwap: without the session there is no lock, and a write may already have happened.
 func TestLostLockAbortsSwap(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, userDir(t))
 	u := finished(t, d)
 	check := unchanged(t, d)
@@ -173,8 +178,9 @@ func TestLostLockAbortsSwap(t *testing.T) {
 }
 
 func TestSwapWaitsForNoOneForever(t *testing.T) {
-	shortWaits(t)
+	t.Parallel()
 	d := newDB(t, userDir(t))
+	shortWaits(d)
 	u := finished(t, d)
 	check := unchanged(t, d)
 	release := holdLock(t, d.Path(), "BEGIN IMMEDIATE;")
@@ -191,6 +197,7 @@ func TestSwapWaitsForNoOneForever(t *testing.T) {
 
 // TestSwapFinishesAfterCancel (R10, R14, R23): cancel works until the lock is taken, and not after.
 func TestSwapFinishesAfterCancel(t *testing.T) {
+	t.Parallel()
 	t.Run("after the lock", func(t *testing.T) {
 		d := newDB(t, userDir(t))
 		u := finished(t, d)
@@ -261,6 +268,7 @@ func TestDamagedFileIsKept(t *testing.T) {
 
 // A second attempt after a kill between keeping the file and replacing it must not lose the kept journal.
 func TestKeepDamagedTwice(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, t.TempDir())
 	writeFile(t, d.Path(), "damaged")
 	writeFile(t, d.Path()+"-journal", "journal")
@@ -284,6 +292,7 @@ func TestKeepDamagedTwiceWithoutLinks(t *testing.T) {
 
 // An older damaged file's journal must never end up beside a newer one.
 func TestKeepDamagedReplacesOlder(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, t.TempDir())
 	writeFile(t, d.Path(), "damaged now")
 	writeFile(t, d.Path()+".damaged", "damaged before")
@@ -298,8 +307,9 @@ func TestKeepDamagedReplacesOlder(t *testing.T) {
 
 // A damaged file that SQLite can still lock is locked: a busy one is not replaced.
 func TestDamagedSwapTakesTheLock(t *testing.T) {
-	shortWaits(t)
+	t.Parallel()
 	d, u, damaged := damagedUpdate(t, damagePage)
+	shortWaits(d)
 	release := holdLock(t, d.Path(), "BEGIN IMMEDIATE;")
 	defer release()
 	if _, err := u.Swap(bg); ftl.KindOf(err) != ftl.KindBusy {
@@ -312,6 +322,7 @@ func TestDamagedSwapTakesTheLock(t *testing.T) {
 
 // When neither script can copy a sound file it is kept: a backup would silently undo the user's edits (R05).
 func TestBothScriptsFailing(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	oneBackup(t, dir, 1, userData)
 	d := newDB(t, dir)
@@ -323,6 +334,7 @@ func TestBothScriptsFailing(t *testing.T) {
 
 // TestTruncatedLiveIsRestored (R10): SQLite cannot even lock such a file, and neither can FTL.
 func TestTruncatedLiveIsRestored(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	oneBackup(t, dir, 1, userData)
 	d := newDB(t, dir)
@@ -345,6 +357,7 @@ func TestTruncatedLiveIsRestored(t *testing.T) {
 
 // Nothing holds a lock on an empty file, so a journal that turns up beside it has to be cleared at the rename.
 func TestJournalBesideEmptyLiveAtSwap(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	oneBackup(t, dir, 1, userData)
 	d := newDB(t, dir)
@@ -415,6 +428,7 @@ func TestWriterBeforeLock(t *testing.T) {
 
 // TestFinishedJournalIsRemoved (R10): a journal SQLite has finished with must not stop every update.
 func TestFinishedJournalIsRemoved(t *testing.T) {
+	t.Parallel()
 	for name, journal := range map[string]string{"empty": "", "zeroed header": "\x00\x00\x00old"} {
 		t.Run(name, func(t *testing.T) {
 			d := newDB(t, userDir(t))
@@ -431,6 +445,7 @@ func TestFinishedJournalIsRemoved(t *testing.T) {
 }
 
 func TestOtherJournalsStay(t *testing.T) {
+	t.Parallel()
 	for name, put := range map[string]func(*testing.T, *DB){
 		"with content": func(t *testing.T, d *DB) { writeFile(t, d.Path()+"-journal", "not finished") },
 		"symbolic link": func(t *testing.T, d *DB) {
@@ -459,8 +474,9 @@ func TestOtherJournalsStay(t *testing.T) {
 
 // Without the lock a journal may belong to a transaction that is about to start, so it stays.
 func TestJournalStaysWithoutTheLock(t *testing.T) {
-	shortWaits(t)
+	t.Parallel()
 	d := newDB(t, userDir(t))
+	shortWaits(d)
 	u := finished(t, d)
 	defer holdLock(t, d.Path(), "BEGIN IMMEDIATE;")()
 	writeFile(t, d.Path()+"-journal", "")
@@ -473,6 +489,7 @@ func TestJournalStaysWithoutTheLock(t *testing.T) {
 }
 
 func TestWALModeIsNamed(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, userDir(t))
 	mustSQL(t, d.Path(), "PRAGMA journal_mode=WAL;")
 	_, _, err := update(d, listContent)
@@ -482,6 +499,7 @@ func TestWALModeIsNamed(t *testing.T) {
 }
 
 func TestSymlinkedDatabaseSaysWhatToDo(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, t.TempDir())
 	target := filepath.Join(t.TempDir(), "real.db")
 	mustSQL(t, target, script(t, "gravity.db.sql"))
@@ -496,18 +514,15 @@ func TestSymlinkedDatabaseSaysWhatToDo(t *testing.T) {
 
 const forever = "\nSELECT count(*) FROM (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c) SELECT i FROM c);\n"
 
-// TestHangingChildIsKilled (R14): a child that hangs while the live file is locked must not keep writers out.
+// TestHangingChildIsKilled (R14): a child that hangs while the live file is locked is killed, after 1 minute, or after
+// 10 if it is a schema migration or the integrity check. Each case sets the other limit out of reach, so using the wrong one shows.
 func TestHangingChildIsKilled(t *testing.T) {
-	if lockedTimeout != time.Minute {
-		t.Errorf("lockedTimeout = %v, want a minute", lockedTimeout)
+	t.Parallel()
+	if defaultLimits.locked != time.Minute || defaultLimits.long != 10*time.Minute {
+		t.Errorf("limits %v and %v, want 1m and 10m", defaultLimits.locked, defaultLimits.long)
 	}
-	old := lockedTimeout
-	lockedTimeout = time.Second
-	defer func() { lockedTimeout = old }()
 	within := func(t *testing.T, what func() error) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(bg, 20*time.Second)
-		defer cancel()
 		done := make(chan error, 1)
 		go func() { done <- what() }()
 		select {
@@ -515,38 +530,74 @@ func TestHangingChildIsKilled(t *testing.T) {
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("err = %v, want the deadline", err)
 			}
-		case <-ctx.Done():
+		case <-time.After(time.Minute):
 			t.Fatal("the hanging child was not killed")
 		}
 	}
+	// Long enough for the other children of a loaded machine.
+	others := func(d *DB) *DB {
+		d.limits.locked, d.limits.long = 3*time.Second, time.Hour
+		return d
+	}
 	t.Run("resync under the swap lock", func(t *testing.T) {
+		t.Parallel()
 		d := newDB(t, userDir(t))
 		u := finished(t, d)
+		others(d)
 		check := unchanged(t, d)
 		d.resyncScript = "ATTACH DATABASE '/etc/pihole/gravity.db' AS OLD;" + forever
 		within(t, func() error { _, err := u.Swap(bg); return err })
 		check()
 		mustSQL(t, d.Path(), "INSERT INTO domainlist (type, domain) VALUES (1, 'after.example');")
 	})
-	t.Run("migration", func(t *testing.T) {
-		dir := t.TempDir()
-		atVersion(t, filepath.Join(dir, "gravity.db"), 19)
-		d := newDB(t, dir)
-		d.migrations[19] = "BEGIN IMMEDIATE;" + forever
-		u, err := d.Recover(bg, lockDB(t, d))
-		if err != nil {
-			t.Fatal(err)
-		}
-		within(t, func() error { return u.Build(bg) })
-	})
 	t.Run("copy", func(t *testing.T) {
-		d := newDB(t, userDir(t))
+		t.Parallel()
+		d := others(newDB(t, userDir(t)))
 		d.copyScript = "ATTACH DATABASE '/etc/pihole/gravity.db' AS OLD;" + forever
 		u, err := d.Recover(bg, lockDB(t, d))
 		if err != nil {
 			t.Fatal(err)
 		}
 		within(t, func() error { return u.Build(bg) })
+	})
+	t.Run("repairs", func(t *testing.T) {
+		t.Parallel()
+		d := others(newDB(t, userDir(t)))
+		// A trigger that never ends, set off by the orphan the repairs delete.
+		mustSQL(t, d.Path(), `PRAGMA foreign_keys=OFF; INSERT INTO client_by_group VALUES (999, 0);
+			CREATE VIEW forever AS WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c) SELECT i FROM c;
+			CREATE TRIGGER hang BEFORE DELETE ON client_by_group BEGIN SELECT count(*) FROM forever; END;`)
+		u, err := d.Recover(bg, lockDB(t, d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		within(t, func() error { return u.Build(bg) })
+	})
+	// A migration that is killed all the same leaves the last version it completed, and the next run goes on from there.
+	t.Run("migration", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		live := filepath.Join(dir, "gravity.db")
+		atVersion(t, live, 18)
+		d := newDB(t, dir)
+		d.limits.locked, d.limits.long = time.Hour, 3*time.Second
+		d.migrations[19] = "BEGIN IMMEDIATE;\nUPDATE info SET value = '99' WHERE property = 'version';" + forever
+		lock := lockDB(t, d)
+		u, err := d.Recover(bg, lock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		within(t, func() error { return u.Build(bg) })
+		if got := mustSQL(t, live, versionQuery); got != "19" {
+			t.Fatalf("version %s after the kill, want 19, the last one completed", got)
+		}
+		lock.Close()
+		next := newDB(t, dir)
+		next.migrations[18] = "SELECT * FROM the_completed_step_ran_again;"
+		mustUpdate(t, next)
+		if got := mustSQL(t, live, versionQuery); got != itoa(SchemaVersion) {
+			t.Errorf("version %s after the next run, want %d", got, SchemaVersion)
+		}
 	})
 }
 
@@ -564,6 +615,7 @@ func cloneDir(t *testing.T, base string) string {
 // TestKillAtEachStep (R02, R10): kill a whole run, or one of its children, at every write, flush, rename, unlink and
 // link. The live name always holds a database, never beside an old journal, and the next run finds nothing missing.
 func TestKillAtEachStep(t *testing.T) {
+	t.Parallel()
 	base := userDir(t)
 	want := mustSQL(t, filepath.Join(base, "gravity.db"), userRows)
 	for _, set := range killSets[:4] {
@@ -612,6 +664,7 @@ func TestKillAtEachStep(t *testing.T) {
 
 // TestKillAtEachStepOfRestore is the same for the path that replaces a damaged file.
 func TestKillAtEachStepOfRestore(t *testing.T) {
+	t.Parallel()
 	base := userDir(t)
 	oneBackup(t, base, 1, userData)
 	live := filepath.Join(base, "gravity.db")

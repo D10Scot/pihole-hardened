@@ -31,7 +31,7 @@ type Update struct {
 // super-journal named after the temporary one. Without that super-journal SQLite takes the live journal for a
 // finished one and keeps the half-written pages. The live journal itself is never deleted here.
 func (d *DB) Recover(ctx context.Context, lock *Lock) (*Update, error) {
-	if err := d.makeDir(d.tmpDir); err != nil {
+	if err := os.MkdirAll(d.tmpDir, 0o750); err != nil {
 		return nil, fmt.Errorf("creating the temporary directory: %w", err)
 	}
 	u := &Update{db: d, lock: lock}
@@ -62,7 +62,7 @@ func (u *Update) recoverLive(ctx context.Context) error {
 		u.Damaged = true
 		return d.setAsideJournals(d.orphanName())
 	}
-	found, err := u.hasVersion(ctx)
+	found, err := u.hasVersion(ctx, d.Path())
 	if err != nil {
 		if isDamage(err) {
 			return u.suspect(ctx, err)
@@ -75,13 +75,13 @@ func (u *Update) recoverLive(ctx context.Context) error {
 	return nil
 }
 
-// hasVersion asks the schema, not the text of an error, whether the live file records a schema version at all.
-func (u *Update) hasVersion(ctx context.Context) (bool, error) {
+// hasVersion asks the schema, not the text of an error, whether a database records a schema version at all.
+func (u *Update) hasVersion(ctx context.Context, path string) (bool, error) {
 	for _, sql := range []string{
 		"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'info' COLLATE NOCASE;",
 		"SELECT count(*) FROM info WHERE property = 'version';",
 	} {
-		out, err := u.db.query(ctx, u.lock, u.db.Path(), sql)
+		out, err := u.db.query(ctx, u.lock, path, sql)
 		if err != nil || out == "0" {
 			return false, err
 		}

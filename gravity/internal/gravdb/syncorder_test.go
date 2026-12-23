@@ -56,6 +56,7 @@ func wantFlushes(t *testing.T, got []string, want string) {
 // TestSyncOrder (R05, R10, R20): everything is on disk before it gets its name, and each rename is flushed. A power
 // cut cannot be staged in a test, so the order of the calls is pinned instead.
 func TestSyncOrder(t *testing.T) {
+	t.Parallel()
 	t.Run("create", func(t *testing.T) {
 		wantFlushes(t, flushes(t, "create", t.TempDir()), `sync gravity.db_temp
 rename gravity.db_temp gravity.db

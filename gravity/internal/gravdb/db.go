@@ -27,12 +27,27 @@ const (
 	scriptPathLiteral = "/etc/pihole/gravity.db"
 )
 
-// lockedTimeout bounds every child that can hold a lock on the live file, so that a hanging one does not keep
-// writers out for long. Tests shorten it.
-var lockedTimeout = time.Minute
+// limits are how long a run waits. They belong to the DB so that a test can shorten its own.
+type limits struct {
+	// locked bounds every child that can hold a lock on the live file, so that a hanging one does not keep writers
+	// out for long. A schema migration and the integrity check of the live file have long instead: they are slow on a
+	// large database, and killing one that is only slow would repeat on every run.
+	locked, long time.Duration
+	// busy is how long every statement waits for another connection's lock, in the shell's words.
+	busy string
+	// lockWait covers SQLite's own busy timeout with room to spare.
+	lockWait time.Duration
+	// copyPause is the wait before a copy that failed with BUSY is tried again.
+	copyPause time.Duration
+}
 
-// busyTimeout is how long every statement waits for another connection's lock. Tests shorten it.
-var busyTimeout = ".timeout 30000"
+var defaultLimits = limits{
+	locked:    time.Minute,
+	long:      10 * time.Minute,
+	busy:      ".timeout 30000",
+	lockWait:  40 * time.Second,
+	copyPause: 500 * time.Millisecond,
+}
 
 // Config says where things are.
 type Config struct {
@@ -57,13 +72,15 @@ type DB struct {
 	template, copyScript, resyncScript string
 	migrations                         map[int]string
 
+	limits limits
+
 	// Tests reach into the swap through these.
 	afterLock, afterResync func()
 }
 
 // New reads and checks the scripts. It touches nothing on disk.
 func New(cfg Config) (*DB, error) {
-	d := &DB{dir: cfg.Dir, tmpDir: cfg.TmpDir, runner: cfg.FTL, free: cfg.Free}
+	d := &DB{dir: cfg.Dir, tmpDir: cfg.TmpDir, runner: cfg.FTL, free: cfg.Free, limits: defaultLimits}
 	if d.tmpDir == "" {
 		d.tmpDir = filepath.Join(d.dir, "gravity_tmp")
 	}
@@ -147,7 +164,7 @@ func (d *DB) shell(ctx context.Context, lock *Lock, db string, maxOutput int, sq
 	if _, err := regularFile(db); err != nil {
 		return ftl.Result{}, err
 	}
-	args := append([]string{"sqlite3", "-ni", db, busyTimeout}, sql...)
+	args := append([]string{"sqlite3", "-ni", db, d.limits.busy}, sql...)
 	res, err := d.run(ctx, lock, ftl.Command{Args: args, MaxStdout: maxOutput})
 	if err == nil && res.Truncated {
 		err = errors.New("pihole-FTL printed more than the answer can be")
@@ -179,10 +196,15 @@ func (d *DB) liveInfo() (os.FileInfo, error) {
 // script feeds a script on stdin. ".bail on" comes first because upstream's scripts otherwise carry on after an error
 // and still raise the schema version.
 func (d *DB) script(ctx context.Context, lock *Lock, db, script string) error {
-	input := ".bail on\n" + busyTimeout + "\n" + script
+	return d.scriptWithin(ctx, lock, db, script, d.limits.locked)
+}
+
+// scriptWithin is script with its own limit for the case that db is the live file.
+func (d *DB) scriptWithin(ctx context.Context, lock *Lock, db, script string, liveLimit time.Duration) error {
+	input := ".bail on\n" + d.limits.busy + "\n" + script
 	if db == d.Path() {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, lockedTimeout)
+		ctx, cancel = context.WithTimeout(ctx, liveLimit)
 		defer cancel()
 	}
 	_, err := d.run(ctx, lock, ftl.Command{Args: []string{"sqlite3", "-ni", db}, Stdin: input})

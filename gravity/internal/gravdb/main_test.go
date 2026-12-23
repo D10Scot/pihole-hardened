@@ -3,10 +3,12 @@ package gravdb
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,6 +26,7 @@ var (
 // TestMain fails, never skips, when an input is missing: a skipped test here would pass an untested updater.
 func TestMain(m *testing.M) {
 	actAsChildKiller()
+	actAsFake()
 	if actAsFTL() {
 		return
 	}
@@ -42,7 +45,19 @@ func TestMain(m *testing.M) {
 		helper(mode, os.Getenv("GRAVDB_DIR"))
 		return
 	}
+	raiseParallel()
 	os.Exit(m.Run())
+}
+
+// Most tests wait for children and for the disk far more than they compute, so more of them run at once than there are
+// processors, unless -parallel says otherwise.
+func raiseParallel() {
+	flag.Parse()
+	set := false
+	flag.Visit(func(f *flag.Flag) { set = set || f.Name == "test.parallel" })
+	if !set {
+		_ = flag.Set("test.parallel", itoa(max(8, runtime.GOMAXPROCS(0))))
+	}
 }
 
 func fail(msg string) {
@@ -61,9 +76,20 @@ func newDB(t testing.TB, dir string) *DB {
 	return d
 }
 
+// acquire takes the run lock, waiting out the moment in which a child being started for another test still holds a
+// copy of the descriptor of a lock that was just closed.
+func acquire(d *DB) (*Lock, error) {
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		lock, err := d.Lock()
+		if !errors.Is(err, ErrBusy) || time.Now().After(end) {
+			return lock, err
+		}
+	}
+}
+
 func lockDB(t testing.TB, d *DB) *Lock {
 	t.Helper()
-	lock, err := d.Lock()
+	lock, err := acquire(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +229,7 @@ func finished(t testing.TB, d *DB) *Update {
 
 // update is one whole run, the way the orchestration drives this package.
 func update(d *DB, content string) (SwapResult, *Update, error) {
-	lock, err := d.Lock()
+	lock, err := acquire(d)
 	if err != nil {
 		return SwapResult{}, nil, err
 	}

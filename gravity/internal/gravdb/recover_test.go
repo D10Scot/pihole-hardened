@@ -53,6 +53,7 @@ func state(d *DB) string {
 // TestKillInsideCopyCommitThenRecover (R02) kills the copy at every write it makes to the live file. The control arm
 // shows that the test still reaches the window in which deleting first loses data.
 func TestKillInsideCopyCommitThenRecover(t *testing.T) {
+	t.Parallel()
 	base := filepath.Join(t.TempDir(), "live")
 	mustSQL(t, base, script(t, "gravity.db.sql"))
 	mustSQL(t, base, orphanData)

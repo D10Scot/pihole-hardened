@@ -14,6 +14,7 @@ import (
 
 // TestListRowValidation (R07).
 func TestListRowValidation(t *testing.T) {
+	t.Parallel()
 	dir := emptyDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	quoted := []string{"https://ok.example/list", `https://q.example/'";DROP/**/TABLE/**/adlist;--`, ".shell",
@@ -61,6 +62,7 @@ func TestListRowValidation(t *testing.T) {
 }
 
 func TestMoreThanMaxLists(t *testing.T) {
+	t.Parallel()
 	dir := emptyDir(t)
 	mustSQL(t, filepath.Join(dir, "gravity.db"), `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c
 		WHERE i<2005) INSERT INTO adlist (id, address, number) SELECT i, 'https://l.example/'||i, 9 FROM c;
@@ -105,6 +107,7 @@ func twoLists(t *testing.T) (*DB, *Update, List, List) {
 
 // TestAbpAndAllowlists (R08).
 func TestAbpAndAllowlists(t *testing.T) {
+	t.Parallel()
 	d, u, block, allow := twoLists(t)
 	blockFile := listFile(t, "a.example\n||abp.example^\n0.0.0.0 hosts.example\n<b>\n")
 	allowFile := listFile(t, "good.example\n@@||abpallow.example^\n")
@@ -132,6 +135,7 @@ func TestAbpAndAllowlists(t *testing.T) {
 }
 
 func TestStatusIsSetBeforeParsing(t *testing.T) {
+	t.Parallel()
 	d, u, block, allow := twoLists(t)
 	// As after a run that found both lists changed: the parser would read this 1 if it ran before the new status.
 	mustSQL(t, d.tempPath(), "UPDATE adlist SET status = 1;")
@@ -166,6 +170,7 @@ func TestStatusIsSetBeforeParsing(t *testing.T) {
 
 // TestParserNeverSeesTheAddress (R08, R12): rejected lines are not echoed for a private list.
 func TestParserNeverSeesTheAddress(t *testing.T) {
+	t.Parallel()
 	_, u, block, _ := twoLists(t)
 	file := listFile(t, "ok.example\nsecret_token=hunter2!\nDone.\n")
 	public, err := u.Parse(bg, block, file, StatusUpdated, false)
@@ -180,6 +185,7 @@ func TestParserNeverSeesTheAddress(t *testing.T) {
 
 // TestCheckListFailures (R08): each is a failed download, never a result. This binary stands in for FTL.
 func TestCheckListFailures(t *testing.T) {
+	t.Parallel()
 	_, u, block, _ := twoLists(t)
 	real := u.db.runner.Binary
 	self, _ := os.Executable()
@@ -202,6 +208,7 @@ func TestCheckListFailures(t *testing.T) {
 
 // A million rejected lines make tens of megabytes of output; the counts at its end must survive.
 func TestCheckListFlood(t *testing.T) {
+	t.Parallel()
 	_, u, block, _ := twoLists(t)
 	lines := 200_000
 	if os.Getenv("GRAVITY_LARGE") != "" {
@@ -241,6 +248,7 @@ func TestOversizedListFailsOnlyThatList(t *testing.T) {
 }
 
 func TestSizeEstimate(t *testing.T) {
+	t.Parallel()
 	// Twice (file bytes + 12 per name), on top of twice the database so far.
 	const g = 1 << 30
 	for _, c := range []struct {
@@ -259,6 +267,7 @@ func TestSizeEstimate(t *testing.T) {
 
 // TestReserve (R13): 100 MiB, plus twice the temporary database before indexing.
 func TestReserve(t *testing.T) {
+	t.Parallel()
 	d, u, block, _ := twoLists(t)
 	free := uint64(Reserve)
 	d.free = func(string) (uint64, error) { return free, nil }
@@ -278,6 +287,7 @@ func TestReserve(t *testing.T) {
 
 // TestCreateOnSmallVolume (R13, R20): creating is exempt from the reserve.
 func TestCreateOnSmallVolume(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("GRAVITY_SMALL_DIR") // a real 16 MB filesystem, where one can be mounted
 	if dir == "" {
 		dir = t.TempDir()

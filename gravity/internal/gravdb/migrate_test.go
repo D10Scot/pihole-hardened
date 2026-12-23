@@ -31,6 +31,7 @@ const version = "SELECT value FROM info WHERE property = 'version';"
 
 // TestMigrateEveryVersion (R03) takes each old layout through a whole run.
 func TestMigrateEveryVersion(t *testing.T) {
+	t.Parallel()
 	for v := 1; v <= SchemaVersion; v++ {
 		t.Run(fmt.Sprint(v), func(t *testing.T) {
 			t.Parallel()
@@ -53,6 +54,7 @@ func TestMigrateEveryVersion(t *testing.T) {
 
 // TestFailedMigrationKeepsVersion (R03): a database that upstream's script cannot upgrade stays where it was.
 func TestFailedMigrationKeepsVersion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	live := filepath.Join(dir, "gravity.db")
 	atVersion(t, live, 19)
@@ -77,6 +79,7 @@ func TestFailedMigrationKeepsVersion(t *testing.T) {
 
 // TestNewerSchemaRefused (R03).
 func TestNewerSchemaRefused(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	mustSQL(t, live, `PRAGMA foreign_keys=OFF; UPDATE info SET value = 22 WHERE property = 'version';

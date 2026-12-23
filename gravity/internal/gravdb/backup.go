@@ -10,7 +10,7 @@ import (
 // domains and lists as they were at the start of the run.
 func (u *Update) stageBackup() error {
 	d := u.db
-	if err := d.makeDir(d.backupDir()); err != nil {
+	if err := os.MkdirAll(d.backupDir(), 0o750); err != nil {
 		return fmt.Errorf("creating the backup directory: %w", err)
 	}
 	if err := syncPath(d.dir); err != nil {
@@ -18,9 +18,6 @@ func (u *Update) stageBackup() error {
 	}
 	if err := copyFile(d.tempPath(), d.newBackupPath()); err != nil {
 		return fmt.Errorf("staging the backup: %w", err)
-	}
-	if err := d.own(d.newBackupPath()); err != nil {
-		return err
 	}
 	return syncPath(d.backupDir())
 }

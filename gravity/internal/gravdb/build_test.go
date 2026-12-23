@@ -15,6 +15,7 @@ import (
 
 // TestCopyDoesNotWriteLiveFile (R04): with the orphans gone first, upstream's copy script leaves the live file alone.
 func TestCopyDoesNotWriteLiveFile(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	mustSQL(t, live, orphanData)
@@ -55,6 +56,7 @@ func TestCopyDoesNotWriteLiveFile(t *testing.T) {
 }
 
 func TestEntriesOfMissingGroupsStay(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	mustSQL(t, live, "PRAGMA foreign_keys=OFF; INSERT INTO domainlist_by_group VALUES (1, 77);")
@@ -78,6 +80,7 @@ func oneBackup(t *testing.T, dir string, n int, sql string) string {
 
 // TestForeignKeyViolationKeepsLiveData (R05): the copy script fails on such a row, and no backup may be used for it.
 func TestForeignKeyViolationKeepsLiveData(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	mustSQL(t, live, "PRAGMA foreign_keys=OFF; INSERT INTO adlist_by_group VALUES (1, 77);")
@@ -128,6 +131,7 @@ func damageHeader(t *testing.T, path string) {
 
 // TestDamagedLiveRestoresNewestGoodBackup (R05, R10). Backup 1 is junk, backup 2 is an old layout, 3 is older.
 func TestDamagedLiveRestoresNewestGoodBackup(t *testing.T) {
+	t.Parallel()
 	for name, damage := range map[string]func(*testing.T, string){"page": damagePage, "header": damageHeader} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -169,6 +173,7 @@ func TestDamagedLiveRestoresNewestGoodBackup(t *testing.T) {
 
 // TestNoBackupKeepsLive (R05).
 func TestNoBackupKeepsLive(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	damageHeader(t, live)
@@ -184,6 +189,7 @@ func TestNoBackupKeepsLive(t *testing.T) {
 
 // TestUnknownFailureAborts: what is not shown to be damage is never treated as damage.
 func TestUnknownFailureAborts(t *testing.T) {
+	t.Parallel()
 	for name, sql := range map[string]string{
 		"version that is not a number": "UPDATE info SET value = 'x' WHERE property = 'version';",
 		"a trigger that refuses": `PRAGMA foreign_keys=OFF; INSERT INTO client_by_group VALUES (999, 0);
@@ -215,6 +221,7 @@ func refused(t *testing.T, dir string) error {
 
 // A trigger can raise the very words SQLite uses for corruption. The integrity check does not believe it.
 func TestTriggerFakingCorruptionAborts(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	oneBackup(t, dir, 1, "INSERT INTO domainlist (type, domain) VALUES (1, 'stale.example');")
 	mustSQL(t, filepath.Join(dir, "gravity.db"), `PRAGMA foreign_keys=OFF; INSERT INTO client_by_group VALUES (999, 0);
@@ -227,8 +234,9 @@ func TestTriggerFakingCorruptionAborts(t *testing.T) {
 
 // A lock met while confirming damage says nothing about the file: abort.
 func TestBusySuspectAborts(t *testing.T) {
-	shortWaits(t)
+	t.Parallel()
 	d := newDB(t, userDir(t))
+	shortWaits(d)
 	u, err := d.Recover(bg, lockDB(t, d))
 	if err != nil {
 		t.Fatal(err)
@@ -242,6 +250,7 @@ func TestBusySuspectAborts(t *testing.T) {
 
 // A backup that is not a file is passed over like any other unusable one.
 func TestBackupThatIsNoFileIsSkipped(t *testing.T) {
+	t.Parallel()
 	dir, live := twoBackups(t)
 	first := filepath.Join(dir, "gravity_backups", "gravity.db.1")
 	if err := os.Remove(first); err != nil {
@@ -258,6 +267,7 @@ func TestBackupThatIsNoFileIsSkipped(t *testing.T) {
 
 // The same when it is SQLite that meets the full disk, or cannot write.
 func TestFullDiskSeenBySQLiteEndsTheSearch(t *testing.T) {
+	t.Parallel()
 	for _, errno := range []string{"ENOSPC", "EIO"} {
 		t.Run(errno, func(t *testing.T) {
 			dir, live := twoBackups(t)
@@ -273,6 +283,7 @@ func TestFullDiskSeenBySQLiteEndsTheSearch(t *testing.T) {
 
 // TestNoSchemaVersionIsDamage (R02): asked of the schema, not read from an error text.
 func TestNoSchemaVersionIsDamage(t *testing.T) {
+	t.Parallel()
 	for name, sql := range map[string]string{
 		"no info table":  "DROP TABLE info;",
 		"no version row": "DELETE FROM info WHERE property = 'version';",
@@ -292,6 +303,7 @@ func TestNoSchemaVersionIsDamage(t *testing.T) {
 // TestEmptyLiveIsRestored (R02, R10): journal set aside before SQLite sees the file, no session on it, no empty
 // gravity.db.damaged.
 func TestEmptyLiveIsRestored(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	oneBackup(t, dir, 1, userData)
 	d := newDB(t, dir)
@@ -317,6 +329,7 @@ func TestEmptyLiveIsRestored(t *testing.T) {
 
 // Without a usable backup an empty file is treated as missing (R20), even when no list can be downloaded.
 func TestEmptyLiveWithoutBackupIsRecreated(t *testing.T) {
+	t.Parallel()
 	for name, content := range map[string]string{"lists work": listContent, "lists fail": ""} {
 		t.Run(name, func(t *testing.T) {
 			d := newDB(t, t.TempDir())
@@ -342,6 +355,7 @@ func underStrace(t *testing.T, dir, file, syscalls, errno string) (bool, string)
 // A failing disk looks like corruption to SQLite; if the file cannot be read, nothing is replaced. SQLite reads with
 // pread64, so only our own reading is made to fail here.
 func TestUnreadableSuspectAborts(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	oneBackup(t, dir, 1, userData)
 	live := filepath.Join(dir, "gravity.db")
@@ -367,6 +381,7 @@ func twoBackups(t *testing.T) (dir, live string) {
 
 // TestUnreadableBackupIsSkipped (R05).
 func TestUnreadableBackupIsSkipped(t *testing.T) {
+	t.Parallel()
 	dir, live := twoBackups(t)
 	if ok, out := underStrace(t, dir, filepath.Join(dir, "gravity_backups", "gravity.db.1"), "read", "EIO"); !ok {
 		t.Fatalf("one unreadable backup blocked the older one: %s", out)
@@ -378,6 +393,7 @@ func TestUnreadableBackupIsSkipped(t *testing.T) {
 
 // A full disk is no fault of the backup: stop, rather than fall back to older settings.
 func TestFullDiskEndsTheSearch(t *testing.T) {
+	t.Parallel()
 	for _, errno := range []string{"ENOSPC", "EDQUOT", "EIO"} {
 		t.Run(errno, func(t *testing.T) {
 			dir, live := twoBackups(t)
@@ -406,6 +422,7 @@ UPDATE sqlite_schema SET sql = 'CREATE INDEX junk_i ON junk (b)' WHERE name = 'j
 
 // TestIndexDamageIsDamage (R05): quick_check would call this file sound and resync it.
 func TestIndexDamageIsDamage(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	oneBackup(t, dir, 1, userData)
 	live := filepath.Join(dir, "gravity.db")
@@ -419,6 +436,7 @@ func TestIndexDamageIsDamage(t *testing.T) {
 
 // TestUnsoundBackupIsSkipped (R05).
 func TestUnsoundBackupIsSkipped(t *testing.T) {
+	t.Parallel()
 	dir, live := twoBackups(t)
 	damageIndex(t, filepath.Join(dir, "gravity_backups", "gravity.db.1"))
 	u := mustUpdate(t, newDB(t, dir))
@@ -432,7 +450,9 @@ func TestUnsoundBackupIsSkipped(t *testing.T) {
 
 // TestBusyCopyIsRetried (R05): the copy fails at once, without waiting, while the API writes.
 func TestBusyCopyIsRetried(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, userDir(t))
+	d.limits.copyPause = time.Second
 	u, err := d.Recover(bg, lockDB(t, d))
 	if err != nil {
 		t.Fatal(err)
@@ -454,6 +474,7 @@ func TestBusyCopyIsRetried(t *testing.T) {
 
 // A verdict of damage can come from a passing read error, so what a hot journal depends on stays.
 func TestDamagedLiveKeepsSuperJournal(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	d := newDB(t, dir)
 	super := writeFile(t, d.tempPath()+"-mj0123456789", "super-journal")
@@ -470,6 +491,7 @@ func TestDamagedLiveKeepsSuperJournal(t *testing.T) {
 
 // The database directory goes into upstream's scripts as an SQL string.
 func TestDirectoryWithQuote(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), `it's a "dir" ${x}`)
 	if err := os.Mkdir(dir, 0o750); err != nil {
 		t.Fatal(err)
@@ -483,6 +505,7 @@ func TestDirectoryWithQuote(t *testing.T) {
 }
 
 func TestScriptPathMustOccurOnce(t *testing.T) {
+	t.Parallel()
 	const attach = "ATTACH DATABASE '/etc/pihole/gravity.db' AS OLD;"
 	got, err := replacePath(attach, "/a'b/gravity.db")
 	if err != nil || got != "ATTACH DATABASE '/a''b/gravity.db' AS OLD;" {
@@ -498,9 +521,10 @@ func TestScriptPathMustOccurOnce(t *testing.T) {
 
 // TestBusyLiveAborts (R02): a locked database is neither damaged nor safe to clean up after.
 func TestBusyLiveAborts(t *testing.T) {
-	shortWaits(t)
+	t.Parallel()
 	dir := userDir(t)
 	d := newDB(t, dir)
+	shortWaits(d)
 	leftover := writeFile(t, d.tempPath()+"-mj0123456", "a super-journal")
 	release := holdLock(t, d.Path(), "BEGIN EXCLUSIVE;")
 	defer release()
@@ -513,10 +537,8 @@ func TestBusyLiveAborts(t *testing.T) {
 	}
 }
 
-func shortWaits(t *testing.T) {
-	oldBusy, oldWait := busyTimeout, lockWait
-	busyTimeout, lockWait = ".timeout 200", 5*time.Second
-	t.Cleanup(func() { busyTimeout, lockWait = oldBusy, oldWait })
+func shortWaits(d *DB) {
+	d.limits.busy, d.limits.lockWait = ".timeout 200", 5*time.Second
 }
 
 // holdLock keeps a transaction open in another process until release is called.
@@ -535,6 +557,7 @@ func holdLock(t *testing.T, db, begin string) (release func()) {
 
 // TestBackupRotation (R06).
 func TestBackupRotation(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	d := newDB(t, dir)
 	backup := func(n int) string {
