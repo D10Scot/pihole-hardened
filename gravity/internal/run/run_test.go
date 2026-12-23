@@ -483,7 +483,8 @@ func TestPaddedCopyDoesNotPushOthersOut(t *testing.T) {
 		w.results["b:2"] = fetch.Result{Status: fetch.NotModified}
 		arrange(w)
 		// What list 1 needs, and the room a single name of list 2 may take.
-		w.budget = gravdb.Estimate(int64(len(small)), 1) + gravdb.Estimate(1<<30, 1)
+		// Written out, not asked of Estimate: the most one name of list 2 can cost.
+		w.budget = gravdb.Estimate(int64(len(small)), 1) + 2*(261+12)
 		report, err := w.update()
 		if err != nil || report.Downloaded != 2 || report.Cached != 0 {
 			t.Errorf("%s: %+v, %v\n%s", name, report, err, w.out.String())
