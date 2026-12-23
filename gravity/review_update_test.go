@@ -96,6 +96,48 @@ func TestSlowParserFailsOnlyThatList(t *testing.T) {
 	}
 }
 
+// stuckCopy is a database whose first list has a good copy that the parser does not get through in time, and cannot
+// be downloaded either.
+func stuckCopy(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.create()
+	f.body("/l", "sleepme.example\n")
+	f.body("/m", "good.example\n")
+	f.lists(listRow{id: 1, path: "/l"}, listRow{id: 2, path: "/m"})
+	f.mustUpdate()
+	f.serve("/l", nil)
+	f.a.ftl = scriptFTL(t, `[ "$2" = checkList ] && grep -q sleepme "$3" && exec sleep 20`)
+	return f
+}
+
+func TestSchedulerRetriesAnUnusedCopy(t *testing.T) {
+	f := stuckCopy(t)
+	f.sql("DELETE FROM info WHERE property = 'updated';")
+	p := f.command(testConfig{Check: time.Second}, "scheduler").start(t)
+	defer func() { _ = p.cmd.Process.Kill(); _ = p.cmd.Wait() }()
+	until(t, "a retry", 30*time.Second, func() bool {
+		return strings.Contains(p.text(), "The cached copy of a list could not be used. Trying again in 5m0s")
+	})
+}
+
+func TestFirstRunRetriesAnUnusedCopy(t *testing.T) {
+	f := stuckCopy(t)
+	f.sql("DELETE FROM info WHERE property = 'updated';")
+	f.a.timing.check = 500 * time.Millisecond
+	clock := &fakeClock{now: time.Now()}
+	// Two attempts show it; the rest of the hour would take as many seconds each.
+	clock.onWait = func(n int) {
+		if n == 2 {
+			clock.now = clock.now.Add(time.Hour)
+		}
+	}
+	f.a.clock = clock
+	if code := f.a.firstRun(); code != 1 || len(clock.waits) < 2 {
+		t.Errorf("exit %d after %d waits:\n%s", code, len(clock.waits), f.out)
+	}
+}
+
 func TestButtonGivesUpOnASlowListSooner(t *testing.T) {
 	f := newFixture(t)
 	f.create()

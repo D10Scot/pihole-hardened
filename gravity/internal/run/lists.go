@@ -18,7 +18,9 @@ import (
 func (u *update) lists(ctx context.Context, set gravdb.ListSet) error {
 	downloads, cancel := limited(ctx, u.cfg.DownloadLimit)
 	defer cancel()
-	for _, l := range set.Lists {
+	reserved := u.reservations(set.Lists)
+	for i, l := range set.Lists {
+		u.reserved = reserved[i]
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("the run was stopped: %w", err)
 		}
@@ -126,7 +128,7 @@ type checked struct {
 func (u *update) check(ctx context.Context, l gravdb.List, file string) (checked, error) {
 	limit, cancel := limited(ctx, u.cfg.CheckLimit)
 	defer cancel()
-	counts, err := u.rebuild.CheckList(limit, l, file)
+	counts, err := u.rebuild.CheckList(limit, l, file, u.reserved)
 	// Only the run's own end stops the run; a check that used up its time fails the list.
 	if ctx.Err() != nil {
 		return checked{}, fmt.Errorf("the run was stopped: %w", ctx.Err())
@@ -166,6 +168,7 @@ func (u *update) checkCopy(ctx context.Context, l gravdb.List, file string) (gra
 func (u *update) keepCopy(ctx context.Context, l gravdb.List) error {
 	u.out.Line("  [✗] List failed: its cached copy cannot be used in this run and is kept")
 	u.report.Failed++
+	u.report.Unused++
 	return u.rebuild.Failed(ctx, l)
 }
 

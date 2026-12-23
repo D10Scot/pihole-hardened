@@ -39,13 +39,17 @@ func (d *DB) CheckSpace(extra uint64) error {
 	return nil
 }
 
-// fits estimates the indexed database after adding a list. Indexing about doubles it, both for what is there already
-// and for what the list adds.
-func fits(databaseBytes, listBytes int64, names int) error {
+// Estimate is how much a list of this size is taken to add to the indexed database. Indexing about doubles what a
+// list adds.
+func Estimate(listBytes int64, names int) int64 { return 2 * (listBytes + bytesPerName*int64(names)) }
+
+// fits estimates the indexed database after adding a list, which doubles what is there already too. reserved is what
+// has to stay free of it for lists still to come.
+func fits(databaseBytes, listBytes int64, names int, reserved int64) error {
 	if names > maxNames {
 		return fmt.Errorf("%w: %d", ErrTooManyNames, names)
 	}
-	if 2*databaseBytes+2*(listBytes+bytesPerName*int64(names)) > maxDatabase {
+	if 2*databaseBytes+Estimate(listBytes, names)+reserved > maxDatabase {
 		return ErrDatabaseTooLarge
 	}
 	return nil

@@ -39,6 +39,7 @@ type testConfig struct {
 	// Complain has prepare write to stderr, as a crash of it would.
 	Complain   bool
 	ButtonList time.Duration
+	Check      time.Duration
 }
 
 // anyUser stands for the image's user.
@@ -75,6 +76,9 @@ func actAsProgram(encoded string) int {
 	}
 	if c.LockWait != 0 {
 		a.timing.lockWait = c.LockWait
+	}
+	if c.Check != 0 {
+		a.timing.check = c.Check
 	}
 	if c.ButtonList != 0 {
 		a.timing.buttonList = c.ButtonList

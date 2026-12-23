@@ -35,6 +35,9 @@ type Report struct {
 	Enabled, Downloaded int
 	// Cached failed to download and used the copy; Failed have nothing.
 	Cached, Failed int
+	// Unused are the failed lists that have a copy which could not be used in this run. It was not the copy's fault, so
+	// whoever can try again should.
+	Unused int
 }
 
 // NothingDownloaded is a run that completed but could not fetch any of the lists it had.
@@ -46,6 +49,8 @@ type update struct {
 	rebuild Rebuild
 	cache   Cache
 	report  Report
+	// reserved is the room to leave free while the current list is checked.
+	reserved int64
 }
 
 func limited(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {

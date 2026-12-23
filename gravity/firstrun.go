@@ -17,28 +17,29 @@ func (a *app) firstRun() int {
 	ignoreBrokenPipe()
 	ctx := context.Background()
 	giveUp := a.clock.Now().Add(firstRunFor)
-	// fetchedNothing is a run that completed without any list, on a container that started before its network for one.
-	// The database then looks ready although it blocks nothing.
-	fetchedNothing := false
+	// incompleteRun is a run that completed but should be repeated: without any list, on a container that started before
+	// its network for one, or without a list whose copy could not be used. The database may look ready all the same.
+	incompleteRun := false
 	for wait := firstRunRetry; ; wait = min(2*wait, firstRunMaxRetry) {
 		// Looked at before every attempt: whoever held the lock may have done the work.
-		if !fetchedNothing && a.alreadyFilled(ctx) {
+		if !incompleteRun && a.alreadyFilled(ctx) {
 			return 0
 		}
 		// The lock is taken and released inside, so that the button works between attempts.
 		report, err := a.update(ctx, updateOptions{
 			run: a.timing.backgroundRun, downloads: a.timing.backgroundDownloads, list: a.timing.backgroundList,
 		})
-		switch {
-		case errors.Is(err, errUnsupportedPath):
+		if errors.Is(err, errUnsupportedPath) {
 			return 1
-		case err == nil && !report.NothingDownloaded():
-			return 0
-		case err == nil:
-			fetchedNothing = true
+		}
+		if err == nil {
+			if err = incomplete(report); err == nil {
+				return 0
+			}
+			incompleteRun = true
 		}
 		if a.clock.Now().Add(wait).After(giveUp) {
-			if err == nil {
+			if errors.Is(err, errNothingDownloaded) {
 				a.out.Line("  [✗] No list could be downloaded")
 			}
 			a.out.Line("  [✗] Giving up on the first update for now; it is tried again at the next start, " +

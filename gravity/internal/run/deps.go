@@ -33,7 +33,8 @@ type Rebuild interface {
 	// Recreated reports that Build put a new database in the place of an empty file.
 	Recreated() bool
 	Lists(context.Context) (gravdb.ListSet, error)
-	CheckList(context.Context, gravdb.List, string) (gravdb.Counts, error)
+	// CheckList also holds the file against the size limit, less what is reserved for other lists.
+	CheckList(ctx context.Context, l gravdb.List, file string, reserved int64) (gravdb.Counts, error)
 	Parse(context.Context, gravdb.List, string, gravdb.Status, bool) (string, error)
 	Failed(context.Context, gravdb.List) error
 	Finish(context.Context) error

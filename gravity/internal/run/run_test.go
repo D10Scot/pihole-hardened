@@ -32,6 +32,8 @@ type world struct {
 	restore *gravdb.Restore
 	skipped []gravdb.SkippedBackup
 	fresh   bool
+	// budget, if set, is a size limit shared by all lists, and used what the parsed ones took of it.
+	budget, used int64
 	// slow is a content whose check does not end before its context does.
 	slow string
 	// Errors by step name: "build", "lists", "finish", "swap", "parse 1", "failed 1", "store 1", "newtemp 1".
@@ -104,12 +106,18 @@ func (w *world) Totals(context.Context) (gravdb.Totals, error) {
 func (w *world) Swap(context.Context) (gravdb.SwapResult, error) {
 	return gravdb.SwapResult{Held: 12 * time.Millisecond, Warnings: w.warnings}, w.did("swap")
 }
-func (w *world) CheckList(ctx context.Context, l gravdb.List, file string) (gravdb.Counts, error) {
+func (w *world) CheckList(ctx context.Context, l gravdb.List, file string, reserved int64) (gravdb.Counts, error) {
 	content, err := os.ReadFile(file)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	_ = w.did("check %d %q", l.ID, content)
+	if w.budget > 0 {
+		names := strings.Count(string(content), ".example")
+		if w.used+gravdb.Estimate(int64(len(content)), names)+reserved > w.budget {
+			return gravdb.Counts{}, gravdb.ErrDatabaseTooLarge
+		}
+	}
 	if w.slow != "" && string(content) == w.slow {
 		select {
 		case <-ctx.Done():
@@ -128,6 +136,7 @@ func (w *world) Parse(_ context.Context, l gravdb.List, file string, s gravdb.St
 		w.t.Fatal(err)
 	}
 	_ = w.did("parse %d status=%d private=%v %q", l.ID, s, private, content)
+	w.used += gravdb.Estimate(int64(len(content)), strings.Count(string(content), ".example"))
 	return "  [✓] Parsed by the fake", w.errs[fmt.Sprintf("parse %d", l.ID)]
 }
 func (w *world) Failed(_ context.Context, l gravdb.List) error { return w.did("failed %d", l.ID) }
@@ -398,6 +407,73 @@ func TestOtherFailuresKeepTheCopy(t *testing.T) {
 				t.Errorf("%s: the output does not say so:\n%s", name, w.out.String())
 			}
 		}
+	}
+}
+
+// The size limit is shared. A list that grows must lose against the copies of the lists still to come, fall back on
+// its own, and leave theirs their room, wherever in the order it is.
+func TestGrownListLeavesRoomForTheOthers(t *testing.T) {
+	const old, grown = "old.example\n", "a.example\nb.example\nc.example\nd.example\ne.example\n"
+	one, big := gravdb.Estimate(int64(len(old)), 1), gravdb.Estimate(int64(len(grown)), 5)
+	for _, which := range []int{1, 2, 3} {
+		w := newWorld(t, "a:1", "b:2", "c:3")
+		for id, address := range []string{"a:1", "b:2", "c:3"} {
+			w.copyOf(int64(id+1), old, "h")
+			w.bodies[address] = old
+		}
+		w.bodies[[]string{"a:1", "b:2", "c:3"}[which-1]] = grown
+		// Room for the three copies, or for the grown list and one of them.
+		w.budget = big + one
+		report, err := w.update()
+		if err != nil || report.Failed != 0 || report.Cached != 1 || report.Unused != 0 {
+			t.Errorf("list %d grew: %+v, %v\n%s", which, report, err, w.out.String())
+		}
+		for id := 1; id <= 3; id++ {
+			w.index(fmt.Sprintf("parse %d ", id))
+		}
+		w.index(fmt.Sprintf("parse %d status=%d private=true %q", which, gravdb.StatusCached, old))
+	}
+}
+
+func TestNewHugeListFailsAlone(t *testing.T) {
+	const old = "old.example\n"
+	w := newWorld(t, "a:huge", "b:2", "c:3")
+	for id, address := range []string{"b:2", "c:3"} {
+		w.copyOf(int64(id+2), old, "h")
+		w.bodies[address] = old
+	}
+	w.bodies["a:huge"] = strings.Repeat("x.example\n", 100)
+	w.budget = 2 * gravdb.Estimate(int64(len(old)), 1)
+	report, err := w.update()
+	if err != nil || report.Failed != 1 || report.Downloaded != 2 || report.Unused != 0 {
+		t.Errorf("%+v, %v\n%s", report, err, w.out.String())
+	}
+	w.index("failed 1")
+	w.index("parse 2 ")
+	w.index("parse 3 ")
+}
+
+func TestUnusedCopiesAreCounted(t *testing.T) {
+	w := newWorld(t, "a:1", "b:2")
+	w.copyOf(1, "old.example\n", "h")
+	w.results["a:1"] = fetch.Result{Status: fetch.NotModified}
+	w.check = func(content string) (gravdb.Counts, error) {
+		if content == "old.example\n" {
+			return gravdb.Counts{}, gravdb.ErrDatabaseTooLarge
+		}
+		return gravdb.Counts{Exact: 1}, nil
+	}
+	if report, err := w.update(); err != nil || report.Unused != 1 {
+		t.Errorf("%+v, %v", report, err)
+	}
+}
+
+// The count of a list's names must never be below the parser's: a hosts line may hold several.
+func TestCountNames(t *testing.T) {
+	const list = "# head.example\n! title\n[Adblock]\n; c\n\n0.0.0.0 a.example b.example # c.example\n" +
+		"::1\td.example\r\n||e.example^\nf.example#tail g.example\n"
+	if n, err := countNames(strings.NewReader(list)); err != nil || n != 5 {
+		t.Errorf("%d names, %v; want a, b, d, e and f", n, err)
 	}
 }
 
