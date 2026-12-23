@@ -26,6 +26,30 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// A cancelled child takes what it started with it: the whole process group is killed.
+func TestCancelKillsTheGroup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	res, err := Runner{Binary: "/bin/sh"}.Run(ctx, Command{Args: []string{"-c", "sleep 30 & echo $!; wait"}})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	pid := strings.TrimSpace(res.Stdout)
+	if _, err := strconv.Atoi(pid); err != nil {
+		t.Fatalf("no process id: %q", res.Stdout)
+	}
+	running := func() bool {
+		stat, err := os.ReadFile("/proc/" + pid + "/stat")
+		// A zombie has ended; only its parent's wait is missing.
+		return err == nil && !strings.Contains(string(stat), ") Z ")
+	}
+	for end := time.Now().Add(5 * time.Second); running(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the grandchild outlived the cancelled child")
+		}
+	}
+}
+
 const endless = "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c) SELECT count(*) FROM c;"
 
 func TestSanitize(t *testing.T) {

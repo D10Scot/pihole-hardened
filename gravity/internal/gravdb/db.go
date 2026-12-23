@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/D10Scot/pihole-hardened/gravity/internal/ftl"
@@ -25,6 +26,10 @@ const (
 	// scriptPathLiteral is the live database as upstream's copy and resync scripts name it.
 	scriptPathLiteral = "/etc/pihole/gravity.db"
 )
+
+// lockedTimeout bounds every child that can hold a lock on the live file, so that a hanging one does not keep
+// writers out for long. Tests shorten it.
+var lockedTimeout = time.Minute
 
 // busyTimeout is how long every statement waits for another connection's lock. Tests shorten it.
 var busyTimeout = ".timeout 30000"
@@ -156,10 +161,30 @@ func (d *DB) query(ctx context.Context, lock *Lock, db, sql string) (string, err
 	return strings.TrimSuffix(res.Stdout, "\n"), err
 }
 
+// liveInfo stats the live database. A link is refused: replacing it would leave the file it points to as it was.
+func (d *DB) liveInfo() (os.FileInfo, error) {
+	info, err := os.Lstat(d.Path())
+	switch {
+	case err != nil:
+		return nil, err
+	case info.Mode()&os.ModeSymlink != 0:
+		return nil, fmt.Errorf("%s is a symbolic link, which is not supported: move the database it points to here, "+
+			"or mount the directory that holds it at %s", d.Path(), d.dir)
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("%s is not a regular file: remove or rename it", d.Path())
+	}
+	return info, nil
+}
+
 // script feeds a script on stdin. ".bail on" comes first because upstream's scripts otherwise carry on after an error
 // and still raise the schema version.
 func (d *DB) script(ctx context.Context, lock *Lock, db, script string) error {
 	input := ".bail on\n" + busyTimeout + "\n" + script
+	if db == d.Path() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, lockedTimeout)
+		defer cancel()
+	}
 	_, err := d.run(ctx, lock, ftl.Command{Args: []string{"sqlite3", "-ni", db}, Stdin: input})
 	return err
 }

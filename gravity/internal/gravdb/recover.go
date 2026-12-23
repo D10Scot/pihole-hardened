@@ -12,10 +12,15 @@ type Update struct {
 	db   *DB
 	lock *Lock
 
-	// Damaged is set when SQLite says the live file is bad. It is then only ever read as a backup of last resort.
+	// Damaged is set when the live file is empty, has no schema version, or fails the integrity check. It is then
+	// never copied.
 	Damaged bool
 	// Restored is set when the new database was built from a backup instead of the live file.
 	Restored *Restore
+	// Skipped are the backups that were passed over on the way to Restored. Print them, sanitised.
+	Skipped []SkippedBackup
+	// Recreated is set when the live file was empty and no backup was usable, so a new database took its place.
+	Recreated bool
 
 	built, finished bool
 }
@@ -26,7 +31,7 @@ type Update struct {
 // super-journal named after the temporary one. Without that super-journal SQLite takes the live journal for a
 // finished one and keeps the half-written pages. The live journal itself is never deleted here.
 func (d *DB) Recover(ctx context.Context, lock *Lock) (*Update, error) {
-	if err := os.MkdirAll(d.tmpDir, 0o750); err != nil {
+	if err := d.makeDir(d.tmpDir); err != nil {
 		return nil, fmt.Errorf("creating the temporary directory: %w", err)
 	}
 	u := &Update{db: d, lock: lock}
@@ -44,22 +49,71 @@ func (u *Update) recoverThenClean(ctx context.Context) error {
 	return u.db.removeTemp(u.Damaged)
 }
 
-// recoverLive reads a real table of the live file, which makes SQLite roll back a hot journal.
+// recoverLive reads a real table of the live file, which makes SQLite roll back a hot journal, and decides whether
+// the file is damaged.
 func (u *Update) recoverLive(ctx context.Context) error {
-	_, err := u.db.query(ctx, u.lock, u.db.Path(), "SELECT count(*) FROM sqlite_schema;")
-	if err != nil && !u.damagedBy(err) {
-		return fmt.Errorf("reading %s: %w", u.db.Path(), err)
+	d := u.db
+	info, err := d.liveInfo()
+	if err != nil {
+		return err
+	}
+	// Tested before SQLite opens it: merely reading an empty database deletes the journal beside it.
+	if info.Size() == 0 {
+		u.Damaged = true
+		return d.setAsideJournals(d.orphanName())
+	}
+	found, err := u.hasVersion(ctx)
+	if err != nil {
+		if isDamage(err) {
+			return u.suspect(ctx, err)
+		}
+		return fmt.Errorf("reading %s: %w", d.Path(), err)
+	}
+	if !found {
+		u.Damaged = true
 	}
 	return nil
 }
 
-// damagedBy marks the live file as damaged if err says so. Nothing else does.
-func (u *Update) damagedBy(err error) bool {
-	if !isDamage(err) {
-		return false
+// hasVersion asks the schema, not the text of an error, whether the live file records a schema version at all.
+func (u *Update) hasVersion(ctx context.Context) (bool, error) {
+	for _, sql := range []string{
+		"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'info' COLLATE NOCASE;",
+		"SELECT count(*) FROM info WHERE property = 'version';",
+	} {
+		out, err := u.db.query(ctx, u.lock, u.db.Path(), sql)
+		if err != nil || out == "0" {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// suspect follows SQLite calling the live file corrupt. That is not enough to replace it: a failing disk looks the
+// same, and so does a trigger that raises the same words. The file counts as damaged only if every byte of it can be
+// read and the full integrity check does not say ok. It returns nil when the file is damaged.
+func (u *Update) suspect(ctx context.Context, cause error) error {
+	if u.Damaged {
+		return nil
+	}
+	clean, err := u.confirmClean(ctx)
+	if err != nil {
+		return err
+	}
+	if clean {
+		return fmt.Errorf("SQLite reports %s as damaged but it passes the integrity check, so it was left alone: %w",
+			u.db.Path(), cause)
 	}
 	u.Damaged = true
-	return true
+	return nil
+}
+
+// confirmClean reads the whole live file and then checks it. An error means that the question has no answer.
+func (u *Update) confirmClean(ctx context.Context) (bool, error) {
+	if err := readWhole(u.db.Path()); err != nil {
+		return false, fmt.Errorf("the gravity database cannot be read: %w", err)
+	}
+	return u.integrity(ctx, u.db.Path())
 }
 
 // superJournal marks the name SQLite gives the file that ties the two journals of one commit together.

@@ -61,6 +61,9 @@ type ListSet struct {
 	Rejected []Rejected
 	// Excess is how many enabled lists are over MaxLists. They count as failed.
 	Excess int
+	// Over are those of the excess lists whose values passed the checks: still enabled, so their cached copies are
+	// still wanted.
+	Over []List
 }
 
 const (
@@ -72,42 +75,82 @@ const (
 )
 
 // listQuery never returns text from the database except in hex, so no content can make up a row or a field.
-var listQuery = fmt.Sprintf(`SELECT id, CASE WHEN typeof(type) = 'integer' THEN type ELSE -1 END,
+var listColumns = fmt.Sprintf(`SELECT id, CASE WHEN typeof(type) = 'integer' THEN type ELSE -1 END,
   CASE WHEN length(CAST(address AS BLOB)) <= %d THEN hex(address) ELSE 'long' END
-  FROM vw_adlist ORDER BY id LIMIT %d;`, maxAddress, MaxLists)
+  FROM vw_adlist`, maxAddress)
+
+// listPage reads the next MaxLists rows, those with an id above after when that is not nil.
+func (u *Update) listPage(ctx context.Context, after *int64) ([]string, error) {
+	where := ""
+	if after != nil {
+		where = fmt.Sprintf(" WHERE id > %d", *after)
+	}
+	query := fmt.Sprintf("%s%s ORDER BY id LIMIT %d;", listColumns, where, MaxLists)
+	res, err := u.db.shell(ctx, u.lock, u.db.tempPath(), listOutput, query)
+	if err != nil {
+		return nil, fmt.Errorf("reading the lists: %w", err)
+	}
+	return strings.FieldsFunc(res.Stdout, func(r rune) bool { return r == '\n' }), nil
+}
 
 // Lists reads the enabled lists from the temporary database and marks those that will not be handled as failed.
 func (u *Update) Lists(ctx context.Context) (ListSet, error) {
 	var set ListSet
-	res, err := u.db.shell(ctx, u.lock, u.db.tempPath(), listOutput, listQuery)
+	rows, err := u.listPage(ctx, nil)
 	if err != nil {
-		return set, fmt.Errorf("reading the lists: %w", err)
+		return set, err
 	}
 	total, err := u.count(ctx, "SELECT count(*) FROM vw_adlist;")
 	if err != nil {
 		return set, err
 	}
-	rows := strings.FieldsFunc(res.Stdout, func(r rune) bool { return r == '\n' })
-	lastID := ""
+	var lastID int64
 	for _, row := range rows {
 		list, rejected, err := parseRow(row)
 		if err != nil {
 			return set, err
 		}
-		lastID, _, _ = strings.Cut(row, "|")
 		if rejected != nil {
+			lastID = rejected.ID
 			set.Rejected = append(set.Rejected, *rejected)
-			if err := u.markFailed(ctx, "id = "+lastID); err != nil {
+			if err := u.markFailed(ctx, fmt.Sprintf("id = %d", rejected.ID)); err != nil {
 				return set, err
 			}
 			continue
 		}
+		lastID = int64(list.ID)
 		set.Lists = append(set.Lists, list)
 	}
-	if set.Excess = total - len(rows); set.Excess > 0 {
-		err = u.markFailed(ctx, "enabled = 1 AND id > "+lastID)
+	if set.Excess = total - len(rows); set.Excess <= 0 {
+		return set, nil
 	}
-	return set, err
+	if set.Over, err = u.listsAbove(ctx, lastID); err != nil {
+		return set, err
+	}
+	return set, u.markFailed(ctx, fmt.Sprintf("enabled = 1 AND id > %d", lastID))
+}
+
+// listsAbove reads, a page at a time, the valid lists with an id above after.
+func (u *Update) listsAbove(ctx context.Context, after int64) ([]List, error) {
+	var lists []List
+	for {
+		rows, err := u.listPage(ctx, &after)
+		if err != nil || len(rows) == 0 {
+			return lists, err
+		}
+		for _, row := range rows {
+			list, rejected, err := parseRow(row)
+			switch {
+			case err != nil:
+				return nil, err
+			case rejected != nil:
+				after = rejected.ID
+			default:
+				after = int64(list.ID)
+				lists = append(lists, list)
+			}
+		}
+	}
 }
 
 // parseRow turns one "id|type|hex(address)" row into a list or a rejection. The id is checked to be a number before

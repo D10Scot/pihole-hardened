@@ -2,7 +2,9 @@ package gravdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"time"
 )
@@ -17,32 +19,45 @@ func (d *DB) Create(ctx context.Context, lock *Lock) (bool, error) {
 	if found, err := exists(d.Path()); err != nil || found {
 		return false, err
 	}
-	if err := os.MkdirAll(d.tmpDir, 0o750); err != nil {
+	if err := d.makeDir(d.tmpDir); err != nil {
 		return false, fmt.Errorf("creating the temporary directory: %w", err)
 	}
 	// With no live database there is nothing a leftover super-journal could still protect.
 	if err := d.removeTemp(false); err != nil {
 		return false, err
 	}
-	if err := d.script(ctx, lock, d.tempPath(), d.template+"\n"+defaultList+"\n"); err != nil {
-		return false, fmt.Errorf("creating the gravity database: %w", err)
-	}
-	if err := os.Chmod(d.tempPath(), 0o664); err != nil {
+	if err := d.buildDefault(ctx, lock); err != nil {
 		return false, err
 	}
-	if err := syncPath(d.tempPath()); err != nil {
-		return false, err
-	}
-	return d.publishNew()
+	return d.publishNew(false)
 }
 
-func (d *DB) publishNew() (bool, error) {
+// buildDefault makes a complete, durable database with the default list under the temporary name.
+func (d *DB) buildDefault(ctx context.Context, lock *Lock) error {
+	if err := d.script(ctx, lock, d.tempPath(), d.template+"\n"+defaultList+"\n"); err != nil {
+		return fmt.Errorf("creating the gravity database: %w", err)
+	}
+	if err := os.Chmod(d.tempPath(), 0o664); err != nil {
+		return err
+	}
+	if err := d.own(d.tempPath()); err != nil {
+		return err
+	}
+	return syncPath(d.tempPath())
+}
+
+// publishNew gives the temporary database the live name. overEmpty allows it to take the place of an empty file.
+func (d *DB) publishNew(overEmpty bool) (bool, error) {
 	// Look again right before touching a journal: beside an existing database it must stay where it is.
-	if found, err := exists(d.Path()); err != nil || found {
+	info, err := os.Lstat(d.Path())
+	switch {
+	case err == nil && !(overEmpty && info.Mode().IsRegular() && info.Size() == 0):
+		return false, nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return false, err
 	}
 	// SQLite would play an old journal into the new file.
-	if err := d.setAsideJournals(fmt.Sprintf("%s.orphan-%d", d.Path(), time.Now().UnixNano())); err != nil {
+	if err := d.setAsideJournals(d.orphanName()); err != nil {
 		return false, err
 	}
 	if err := rename(d.tempPath(), d.Path()); err != nil {
@@ -50,6 +65,8 @@ func (d *DB) publishNew() (bool, error) {
 	}
 	return true, nil
 }
+
+func (d *DB) orphanName() string { return fmt.Sprintf("%s.orphan-%d", d.Path(), time.Now().UnixNano()) }
 
 // journalSuffixes are the files SQLite keeps beside a database and applies to whatever carries its name.
 var journalSuffixes = []string{"-journal", "-wal", "-shm"}
