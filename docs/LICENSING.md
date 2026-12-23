@@ -15,11 +15,11 @@ Recorded 2026-11-30, re-checked 2026-12-22, from the upstream trees at the pinne
 | musl (static, Alpine) | MIT | Copyright and permission notice in binary copies | `licenses/musl-COPYRIGHT.txt` (musl `COPYRIGHT` at v1.2.6, hash in `notices/README.md`); smoke fails if it is missing. |
 | libgcc runtime (static, Alpine) | GPL-3.0-or-later with the GCC Runtime Library Exception | Source offer | Covered by the written offer; the exception text is not separately shipped (recorded as a minor gap, KD-017). |
 
-No source patch to FTL is carried. The web tree is shipped with one modification: `vendor/datatables/datatables.min.js` is
+No source patch to FTL is carried. The web tree is shipped with one modification, made on 2026-12-23: `vendor/datatables/datatables.min.js` is
 replaced with DataTables 1.13.11 (two unmodified package files, MIT) followed by `pihole-compat.js` (ours, EUPL-1.2: one line
 that restores the processing text), instead of upstream's 1.10.21 (UD-002). Only the JavaScript
 is replaced: `datatables.min.css` stays upstream's 1.10.21 stylesheet, because the Pi-hole themes are written for it and both
-advisories are in the JavaScript. The one visible difference measured is a dimmer arrow on the sorted column. Every other web
+advisories are in the JavaScript. The main visible difference is a dimmer arrow on the sorted column (details in `vendor-overrides/datatables/README.md`). Every other web
 file is copied as upstream ships it. The replacement files, their provenance and the script that
 applies them are published in this repository (`vendor-overrides/datatables/`, `scripts/replace-datatables.sh`). The other files
 this repository adds (Dockerfile, `scripts/`, workflows) only build or describe the Work, and the packaging is licensed EUPL-1.2
