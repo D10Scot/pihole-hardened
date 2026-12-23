@@ -136,6 +136,13 @@ include those too.
 **Stopping during an update.** A button update cannot be interrupted, so `docker stop` may end in a kill. The database survives
 that, but FTL can lose up to a minute of query history. `stop_grace_period: 2m` on the `pihole` service avoids most of it.
 
+**Disk space.** A database takes about 76 MB per million names, and an update needs several times that for a while. 100 MB always
+stays free. Give the volume more than 1 GB for over 2 million names. A list that does not fit keeps its last good copy, and the log says so. The limit is
+about 7 million ordinary names in all.
+
+**Moving from the official image.** Give the volume to 65532 first (below), and delete `gravity_old.db` from it: it is a full copy that
+upstream leaves behind, nothing here uses it, and on a small volume it can stop every update for lack of space.
+
 What differs from the official updater is listed in [docs/gravity-design.md](docs/gravity-design.md), section 8.
 
 ## Port 53 without root
