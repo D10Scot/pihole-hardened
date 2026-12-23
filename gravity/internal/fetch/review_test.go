@@ -302,6 +302,26 @@ func TestUpstreamQueryIsRooted(t *testing.T) {
 	}
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestNoSuccessOnceStopped(t *testing.T) {
+	e := newEnv(t)
+	// With a Content-Length the last bytes and the end arrive in one read, so
+	// stopping while they are written leaves no further read to notice it.
+	e.serve(pubA, body("a.example\n"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	res, err := e.client().Fetch(ctx, "https://lists.example/", Validators{}, writerFunc(func(p []byte) (int, error) {
+		cancel()
+		return len(p), nil
+	}), nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("a download that ended after the caller stopped was reported as %+v, %v", res, err)
+	}
+}
+
 func TestNotModifiedBringsNewValidators(t *testing.T) {
 	e := newEnv(t)
 	e.serve(pubA, func(w http.ResponseWriter, _ *http.Request) {
