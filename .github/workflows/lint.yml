@@ -11,4 +11,4 @@ jobs:
   lint:
     permissions:
       contents: read
-    uses: D10Scot/hardened-images/.github/workflows/lint-image.yml@74b2748e9b77f9d5ce9d1751fbdb2692af2fece5  # v0.2.0
+    uses: D10Scot/hardened-images/.github/workflows/lint-image.yml@d51fee34dd3a6a018070d9a54e611533af68d0ba  # v0.3.0

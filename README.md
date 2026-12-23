@@ -114,12 +114,14 @@ Verify before running: [docs/VERIFY.md](docs/VERIFY.md).
 
 ## How patches arrive
 
-**Automation is inactive today.** Central Renovate runs in dry run and opens no pull requests. When it is switched on, base
-image and GitHub Actions updates arrive as pull requests under the preset at `v0.2.0`; FTL bumps always wait for a person
-(`renovate.json`); the web interface pin is **not tracked at all** and is bumped by hand (KD-009). Upstream security fixes
-have to be watched manually (UD-003). Once published, a weekly rebuild picks up DHI base and library patches and a weekly
-rescan reports fixable HIGH or CRITICAL findings, but neither can see code compiled into FTL or the web's JavaScript
-(KD-003). The web interface currently ships a JavaScript library with a known HIGH advisory (UD-002).
+**No update pull request has been observed on this repository.** Central Renovate is self-hosted and no longer runs in dry
+run, but it takes on a repository only once `hardening.yaml` is on its default branch, which this one does not have until the
+first pull request merges. From then, under the preset at `v0.3.0`, base image, GitHub Actions, FTL and web interface updates
+are configured to arrive as pull requests. FTL and web bumps always wait for a person (`renovate.json`) and arrive
+separately, so whoever reviews one checks that upstream released that FTL and web pair to run together (KD-009). Upstream
+security fixes have to be watched manually until then (UD-003). Once published, a weekly rebuild picks up DHI base and library
+patches and a weekly rescan reports fixable HIGH or CRITICAL findings, but neither can see code compiled into FTL or the web's
+JavaScript (KD-003). The web interface currently ships a JavaScript library with a known HIGH advisory (UD-002).
 
 ## Differences from the upstream image
 
