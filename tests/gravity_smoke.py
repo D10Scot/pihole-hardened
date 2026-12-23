@@ -492,7 +492,7 @@ def s8(suite, s, log):
     if p.inspect("{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}") != net:
         raise Failure("the container is on another network too")
     wait("sign that the first update failed for lack of a network", 60,
-         lambda: "Trying the first update again" in s.host.logs(p.name, 500))
+         lambda: "No list could be downloaded. Trying again in" in s.host.logs(p.name, 500))
     url = "https://lists.example.smoketest/block"
     p.api("POST", "/api/lists?type=block", {"address": url})
     p.api("POST", "/api/domains/deny/exact", {"domain": names("denied")[0]})
