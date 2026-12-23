@@ -37,6 +37,10 @@ func (a *app) state(ctx context.Context) (dbState, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return dbState{}, errors.Join(err, fmt.Errorf("%s is not a regular file", a.gravityDB()))
 	}
+	// An empty file is a damaged one, and is not opened: reading it, SQLite deletes the journal beside it (R02).
+	if info.Size() == 0 {
+		return dbState{}, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	res, err := a.runner().Run(ctx, ftlchild.Command{

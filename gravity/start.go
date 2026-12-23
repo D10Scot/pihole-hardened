@@ -148,9 +148,12 @@ func (a *app) prepareDatabase(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, update.Discard(ctx)) }()
-	state, err := a.state(ctx)
 	// A damaged file is left for the update, which knows how to restore it.
-	if update.Damaged || err != nil || state.version == gravdb.SchemaVersion {
+	if update.Damaged {
+		return nil
+	}
+	state, err := a.state(ctx)
+	if err != nil || state.version == gravdb.SchemaVersion {
 		return err
 	}
 	// gravdb has no step that only migrates. Building the new database migrates the live one first; the new one is

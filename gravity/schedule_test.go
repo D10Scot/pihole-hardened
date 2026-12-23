@@ -353,6 +353,24 @@ func TestPrepareUpgrades(t *testing.T) {
 	}
 }
 
+// Reading an empty database, SQLite deletes the journal beside it, which may be all that is left of the database.
+func TestEmptyDatabaseIsNotOpened(t *testing.T) {
+	f := newFixture(t)
+	journal := f.db() + "-journal"
+	for path, content := range map[string]string{f.db(): "", journal: "what is left"} {
+		if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := f.a.state(context.Background())
+	if err != nil || state.ready() {
+		t.Errorf("state %+v, %v; want not ready", state, err)
+	}
+	if _, err := os.Stat(journal); err != nil {
+		t.Errorf("reading the empty database removed its journal: %v", err)
+	}
+}
+
 func TestFirstUpstream(t *testing.T) {
 	const toml = "[dns]\nupstreams = [\"9.9.9.9#5353\", \"1.1.1.1\"]\n"
 	for name, c := range map[string]struct{ toml, env, want string }{

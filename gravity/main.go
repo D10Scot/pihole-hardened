@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"os/signal"
 	"strings"
@@ -76,10 +75,6 @@ func main() {
 
 // main runs one command and returns the exit status.
 func (a *app) main(args []string) (code int) {
-	// net/http prints a server's bytes through the global logger when the server speaks first, and FTL sends stderr to
-	// the web page.
-	log.SetOutput(io.Discard)
-
 	command := ""
 	if len(args) > 0 {
 		command = args[0]
