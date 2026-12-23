@@ -713,8 +713,11 @@ func TestDeadlines(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// An outer bound, so a missing deadline fails instead of hanging.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
 			start := time.Now()
-			_, _, err = get(c, "https://lists.example/")
+			_, err = c.Fetch(ctx, "https://lists.example/", Validators{}, io.Discard, nil)
 			if took := time.Since(start); took > 1500*time.Millisecond {
 				t.Errorf("took %v: the deadline did not cover this phase", took)
 			}
@@ -887,6 +890,10 @@ func TestUpstreamNotAsked(t *testing.T) {
 	}
 	if n := e.upstream.asked(); n != 0 {
 		t.Errorf("asked %d times after an HTTP answer or for an IP literal", n)
+	}
+	// There is no name to ask about, so no second attempt either.
+	if n := e.dials(pubB); n != 1 {
+		t.Errorf("an IP literal that failed was dialled %d times", n)
 	}
 }
 
