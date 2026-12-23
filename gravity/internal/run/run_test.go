@@ -383,7 +383,14 @@ func TestListsNotReachedUseTheirCopies(t *testing.T) {
 
 func TestRunLimitKeepsTheOldDatabase(t *testing.T) {
 	w := newWorld(t, "a:slow")
-	w.onFetch = func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }
+	w.onFetch = func(ctx context.Context, _ string) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second): // the limit never came
+			return errors.New("still downloading")
+		}
+	}
 	cfg := w.config()
 	cfg.RunLimit = 50 * time.Millisecond
 	if _, err := Update(context.Background(), cfg); !errors.Is(err, context.DeadlineExceeded) {

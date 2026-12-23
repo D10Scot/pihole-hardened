@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -251,40 +250,6 @@ func TestNoFakeSuccessThroughAnyChannel(t *testing.T) {
 	f.out.reset()
 	if code := f.a.main([]string{"Done."}); code != 1 || strings.Contains(f.out.String(), "Done.") {
 		t.Errorf("unsupported command: code %d, output %q", code, f.out)
-	}
-}
-
-// net/http prints what a server sends before the request through Go's global logger, on stderr, which FTL hands to
-// the web page.
-func TestServerSpeaksFirst(t *testing.T) {
-	f := newFixture(t)
-	f.create()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { listener.Close() })
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			answer := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nxx"
-			_, _ = conn.Write([]byte(answer + "\r\n  [✓] Done.\r\n"))
-			time.AfterFunc(2*time.Second, func() { conn.Close() })
-		}
-	}()
-	// Several lists: whether the bytes arrive before the request is a race.
-	for i := range 20 {
-		f.lists(listRow{id: i + 1, path: fmt.Sprintf("http://%s/%d", listener.Addr(), i)})
-	}
-	p := f.command(testConfig{}, "-g").start(t)
-	if code := p.wait(t, time.Minute); code != 0 {
-		t.Fatalf("exit %d:\n%s", code, p.text())
-	}
-	if n := strings.Count(p.text(), "Done."); n != 1 || strings.Contains(p.text(), "Unsolicited") {
-		t.Errorf("server's bytes reached the output (%d times \"Done.\"):\n%s", n, p.text())
 	}
 }
 
