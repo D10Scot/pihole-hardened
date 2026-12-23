@@ -118,8 +118,8 @@ Verify before running: [docs/VERIFY.md](docs/VERIFY.md).
 run, but it takes on a repository only once `hardening.yaml` is on its default branch, which this one does not have until the
 first pull request merges. From then, under the preset at `v0.3.0`, base image, GitHub Actions, FTL, web interface and core
 (build-time only) updates are configured to arrive as pull requests. FTL, web and core bumps always wait for a person
-(`renovate.json`). FTL and web arrive separately, so whoever reviews one checks that upstream released that FTL and web pair to run together (KD-009). Upstream
-security fixes have to be watched manually until then (UD-003). Once published, a weekly rebuild picks up DHI base and library
+(`renovate.json`). They arrive separately, so whoever reviews one checks that upstream released those FTL, web and core versions to run together (KD-009). Upstream
+security fixes have to be watched manually (UD-003). Once published, a weekly rebuild picks up DHI base and library
 patches and a weekly rescan reports fixable HIGH or CRITICAL findings, but neither can see code compiled into FTL or the web's
 JavaScript (KD-003). The web interface currently ships a JavaScript library with a known HIGH advisory (UD-002).
 
