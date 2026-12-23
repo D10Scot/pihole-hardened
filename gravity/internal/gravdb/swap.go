@@ -42,6 +42,15 @@ func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 	if err != nil {
 		return result, fmt.Errorf("nothing was replaced: %w", err)
 	}
+	// A file that holds nothing, empty or without any table, is not kept when a backup replaces it: it would push out
+	// a damaged file that does hold something. Asked before the lock, as the check of a large file takes long, and
+	// checkBeforeRename sees to it that the file is still the same.
+	nothing := original.Size() == 0
+	if u.Restored != nil && !nothing {
+		if nothing, _, err = u.liveIsBare(ctx); err != nil {
+			return result, fmt.Errorf("nothing was replaced: reading %s: %w", d.Path(), err)
+		}
+	}
 	var session *ftl.Session
 	// No session on an empty file: opening it would create and delete a journal under the live name.
 	switch {
@@ -58,7 +67,7 @@ func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 	}
 	held, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.limits.locked)
 	defer cancel()
-	if err := u.replace(held, session, original); err != nil {
+	if err := u.replace(held, session, original, nothing); err != nil {
 		return result, err
 	}
 	u.finished = false
@@ -104,7 +113,7 @@ func (u *Update) lockLive(ctx context.Context) (*ftl.Session, error) {
 }
 
 // replace does everything that happens under the lock, up to and including the rename.
-func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.FileInfo) error {
+func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.FileInfo, nothing bool) error {
 	d := u.db
 	// A restored database did not come from the live file, and a damaged one cannot be read for changes.
 	if u.Restored == nil {
@@ -124,19 +133,18 @@ func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.
 	if d.afterResync != nil {
 		d.afterResync()
 	}
-	if err := u.checkBeforeRename(ctx, session, original); err != nil {
+	if err := u.checkBeforeRename(ctx, session, original, nothing); err != nil {
 		return err
 	}
-	// An empty file has nothing worth keeping, and would push out a damaged file that has.
-	if u.Restored != nil && original.Size() != 0 {
+	if u.Restored != nil && !nothing {
 		if err := d.keepDamaged(); err != nil {
 			return fmt.Errorf("keeping the damaged database: %w", err)
 		}
 	}
-	// An empty file has no session and nothing kept of it, so its journals are cleared here, as for a new database.
-	if original.Size() == 0 {
+	// Nothing was kept of such a file, so its journals are cleared here, as for a new database.
+	if nothing {
 		if err := d.setAsideJournals(d.orphanName()); err != nil {
-			return fmt.Errorf("setting aside the journals of the empty database: %w", err)
+			return fmt.Errorf("setting aside the journals of the old database: %w", err)
 		}
 	}
 	if err := os.Rename(d.tempPath(), d.Path()); err != nil {
@@ -157,7 +165,7 @@ func (u *Update) resync(ctx context.Context) error {
 	return nil
 }
 
-func (u *Update) checkBeforeRename(ctx context.Context, session *ftl.Session, original os.FileInfo) error {
+func (u *Update) checkBeforeRename(ctx context.Context, session *ftl.Session, original os.FileInfo, nothing bool) error {
 	d := u.db
 	// A journal would be played into whatever carries the database's name after the rename.
 	mustBeAbsent := []string{d.tempPath() + "-journal"}
@@ -177,10 +185,11 @@ func (u *Update) checkBeforeRename(ctx context.Context, session *ftl.Session, or
 	if err != nil || !os.SameFile(original, now) {
 		return errors.Join(err, errors.New("the gravity database was replaced during the swap; it was left alone"))
 	}
+	// That the file holds nothing, and so is not kept, was found before the lock: it must still be as it was then.
+	if nothing && (now.Size() != original.Size() || !now.ModTime().Equal(original.ModTime())) {
+		return errors.New("the gravity database was written to during the swap; it was left alone")
+	}
 	if session == nil {
-		if original.Size() == 0 && now.Size() != 0 {
-			return errors.New("the empty gravity database was written to during the swap; it was left alone")
-		}
 		return nil
 	}
 	// If the session died, so did its lock, and a write may have slipped in since the resync.
