@@ -327,6 +327,64 @@ func TestSwapStopsWhenTheOldFileCannotBeRead(t *testing.T) {
 	}
 }
 
+// A file found to hold nothing is replaced without being kept, so a change to it after that stops the swap.
+func TestSwapStopsWhenTheEmptyLookingFileChanged(t *testing.T) {
+	t.Parallel()
+	changes := map[string]func(t *testing.T, path string, before os.FileInfo){
+		"size": func(t *testing.T, path string, before os.FileInfo) {
+			writeFile(t, path, readFile(t, path)+"more")
+			if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"modification time": func(t *testing.T, path string, before os.FileInfo) {
+			later := before.ModTime().Add(time.Second)
+			if err := os.Chtimes(path, later, later); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := userDir(t)
+			oneBackup(t, dir, 1, userData)
+			d := newDB(t, dir)
+			if err := os.Remove(d.Path()); err != nil {
+				t.Fatal(err)
+			}
+			bare["no tables"](t, d.Path())
+			writeFile(t, d.path("gravity.db.damaged"), "an earlier damaged database")
+			u := built(t, d)
+			if u.Restored == nil {
+				t.Fatal("the backup was not restored")
+			}
+			if err := ingest(u, listContent); err != nil {
+				t.Fatal(err)
+			}
+			if err := u.Finish(bg); err != nil {
+				t.Fatal(err)
+			}
+			var changed string
+			d.afterLock = func() {
+				info, err := os.Stat(d.Path())
+				if err != nil {
+					t.Fatal(err)
+				}
+				change(t, d.Path(), info)
+				changed = readFile(t, d.Path())
+			}
+			_, err := u.Swap(bg)
+			if err == nil || !strings.Contains(err.Error(), "written to during the swap") {
+				t.Errorf("Swap = %v, want it stopped", err)
+			}
+			if changed == "" || readFile(t, d.Path()) != changed || readFile(t, d.path("gravity.db.damaged")) != "an earlier damaged database" {
+				t.Error("a file was replaced")
+			}
+		})
+	}
+}
+
 // --- a stand-in for pihole-FTL that misbehaves on purpose ---------------------
 
 const fakeName = "ftlfake"

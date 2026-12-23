@@ -133,7 +133,7 @@ func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.
 	if d.afterResync != nil {
 		d.afterResync()
 	}
-	if err := u.checkBeforeRename(ctx, session, original); err != nil {
+	if err := u.checkBeforeRename(ctx, session, original, nothing); err != nil {
 		return err
 	}
 	if u.Restored != nil && !nothing {
@@ -165,7 +165,7 @@ func (u *Update) resync(ctx context.Context) error {
 	return nil
 }
 
-func (u *Update) checkBeforeRename(ctx context.Context, session *ftl.Session, original os.FileInfo) error {
+func (u *Update) checkBeforeRename(ctx context.Context, session *ftl.Session, original os.FileInfo, nothing bool) error {
 	d := u.db
 	// A journal would be played into whatever carries the database's name after the rename.
 	mustBeAbsent := []string{d.tempPath() + "-journal"}
@@ -185,10 +185,11 @@ func (u *Update) checkBeforeRename(ctx context.Context, session *ftl.Session, or
 	if err != nil || !os.SameFile(original, now) {
 		return errors.Join(err, errors.New("the gravity database was replaced during the swap; it was left alone"))
 	}
+	// That the file holds nothing, and so is not kept, was found before the lock: it must still be as it was then.
+	if nothing && (now.Size() != original.Size() || !now.ModTime().Equal(original.ModTime())) {
+		return errors.New("the gravity database was written to during the swap; it was left alone")
+	}
 	if session == nil {
-		if original.Size() == 0 && now.Size() != 0 {
-			return errors.New("the empty gravity database was written to during the swap; it was left alone")
-		}
 		return nil
 	}
 	// If the session died, so did its lock, and a write may have slipped in since the resync.
