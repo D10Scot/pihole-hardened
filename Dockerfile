@@ -70,6 +70,11 @@ RUN set -eux \
  && printf 'root:x:0:\npihole:x:65532:\n' > /out/ro/etc/group \
  && test -f /out/ro/var/www/html/admin/index.lp && test -d /out/ro/var/www/html/admin/vendor \
  && { test -z "$(find /out/ro/var/www/html/admin -name 'package*.json')" || { echo "web check: lint tooling package*.json would ship in the image" >&2; false; }; }
+# UD-002: replace upstream's vendored DataTables 1.10.21 JavaScript with 1.13.11. This is the one change made to the web tree.
+COPY scripts/replace-datatables.sh /usr/local/bin/replace-datatables
+COPY vendor-overrides/datatables/ /src/vendor-overrides/datatables/
+RUN set -eux \
+ && sh /usr/local/bin/replace-datatables /src/vendor-overrides/datatables /out/ro/var/www/html/admin /out/doc/licenses
 # pi-hole core: the SQL scripts that gravity/ embeds, and its licence. Nothing else of it is used. gravity/ is a port of
 # two of its shell scripts, so a change in either stops the build until someone has compared the port again.
 ARG CORE_VERSION
@@ -87,7 +92,7 @@ RUN set -eux \
 COPY notices/ /out/doc/licenses/
 RUN set -eux \
  && sh /usr/local/bin/collect-notices /src/ftl /src/web /out/doc/licenses /src/core "$(go env GOROOT)" \
- && printf 'Corresponding source for this image (EUPL-1.2 Art. 5, GPL, LGPL):\n\npi-hole/FTL  %s  commit %s  https://github.com/pi-hole/FTL\npi-hole/web  %s  commit %s  https://github.com/pi-hole/web\npi-hole/pi-hole  %s  commit %s  https://github.com/pi-hole/pi-hole\nBuild recipe: https://github.com/D10Scot/pihole-hardened (Dockerfile, scripts/, gravity/)\nNo source patch to FTL or web is applied. /usr/local/bin/pihole is built from gravity/, a Go port of pi-hole gravity.sh (EUPL-1.2).\nSource of the statically linked libraries (versions in build-apk-packages.txt) is not bundled; it is offered in writing below.\n\n' \
+ && printf 'Corresponding source for this image (EUPL-1.2 Art. 5, GPL, LGPL):\n\npi-hole/FTL  %s  commit %s  https://github.com/pi-hole/FTL\npi-hole/web  %s  commit %s  https://github.com/pi-hole/web\npi-hole/pi-hole  %s  commit %s  https://github.com/pi-hole/pi-hole\nBuild recipe: https://github.com/D10Scot/pihole-hardened (Dockerfile, scripts/, gravity/)\nNo source patch to FTL is applied. In pi-hole/web, one file is replaced (modified 2026-12-23): vendor/datatables/datatables.min.js is DataTables 1.13.11\n(datatables.net and datatables.net-bs, MIT licence, unmodified minified files) plus pihole-compat.js from the build recipe\n(EUPL-1.2, one line restoring the processing text), instead of 1.10.21. The stylesheet beside it\nis upstream 1.10.21, unchanged, because the Pi-hole themes are written for it. The main visible difference: the arrow on the\nsorted column is dimmer. Files and provenance: vendor-overrides/datatables/ in the build recipe.\n/usr/local/bin/pihole is built from gravity/, a Go port of pi-hole gravity.sh (EUPL-1.2).\nSource of the statically linked libraries (versions in build-apk-packages.txt) is not bundled; it is offered in writing below.\n\n' \
       "${APP_VERSION}" "${APP_COMMIT}" "${WEB_VERSION}" "${WEB_COMMIT}" "${CORE_VERSION}" "${CORE_COMMIT}" > /out/doc/SOURCE.txt \
  && cat /out/doc/licenses/WRITTEN-OFFER.txt >> /out/doc/SOURCE.txt \
  && apk list -I 2>/dev/null | sort > /out/doc/build-apk-packages.txt \
