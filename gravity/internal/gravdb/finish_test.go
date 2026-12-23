@@ -8,6 +8,7 @@ import (
 
 // TestAllFailedNeverEmptiesBlocking (R09).
 func TestAllFailedNeverEmptiesBlocking(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	_, _, err := update(newDB(t, dir), "")
@@ -20,6 +21,7 @@ func TestAllFailedNeverEmptiesBlocking(t *testing.T) {
 }
 
 func TestUnreadableLiveCountsAsHavingDomains(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	oneBackup(t, dir, 1, userData)
 	damageHeader(t, filepath.Join(dir, "gravity.db"))
@@ -31,6 +33,7 @@ func TestUnreadableLiveCountsAsHavingDomains(t *testing.T) {
 
 // TestAllowListDoesNotCountAsBlocking (R09): every block list failed; a working allow list changes nothing.
 func TestAllowListDoesNotCountAsBlocking(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	_, _, err := update(newDB(t, dir), "")
 	if !errors.Is(err, ErrWouldEmptyBlocking) {
@@ -43,6 +46,7 @@ func TestAllowListDoesNotCountAsBlocking(t *testing.T) {
 
 // With no block list enabled, an empty block table is what the user asked for.
 func TestOnlyAllowListsEnabled(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	mustSQL(t, filepath.Join(dir, "gravity.db"), "UPDATE adlist SET enabled = 0 WHERE type = 0;")
 	mustUpdate(t, newDB(t, dir))
@@ -50,6 +54,7 @@ func TestOnlyAllowListsEnabled(t *testing.T) {
 
 // TestNothingToLoseIsNotAnError: with no domains before, an empty result is fine.
 func TestNothingToLoseIsNotAnError(t *testing.T) {
+	t.Parallel()
 	dir := emptyDir(t)
 	mustSQL(t, filepath.Join(dir, "gravity.db"), "INSERT INTO adlist (address) VALUES ('https://a.example/');")
 	if _, _, err := update(newDB(t, dir), ""); err != nil {
@@ -59,6 +64,7 @@ func TestNothingToLoseIsNotAnError(t *testing.T) {
 
 // TestAllListsDisabledIsNotAnError (R09): the user asked for no blocking from lists.
 func TestAllListsDisabledIsNotAnError(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	mustSQL(t, live, "UPDATE adlist SET enabled = 0;")
@@ -70,6 +76,7 @@ func TestAllListsDisabledIsNotAnError(t *testing.T) {
 }
 
 func TestFinishedDatabase(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, userDir(t))
 	u := finished(t, d)
 	got := mustSQL(t, d.tempPath(), `SELECT sql FROM sqlite_schema WHERE name IN ('idx_gravity','idx_antigravity')
@@ -87,6 +94,7 @@ func TestFinishedDatabase(t *testing.T) {
 
 // A damaged index in the new database is seen only by the full check.
 func TestIndexDamageInTempNeverSwapped(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, userDir(t))
 	u := built(t, d)
 	if err := ingest(u, listContent); err != nil {
@@ -100,6 +108,7 @@ func TestIndexDamageInTempNeverSwapped(t *testing.T) {
 
 // TestCorruptTempNeverSwapped (R09).
 func TestCorruptTempNeverSwapped(t *testing.T) {
+	t.Parallel()
 	dir := userDir(t)
 	live := filepath.Join(dir, "gravity.db")
 	d := newDB(t, dir)

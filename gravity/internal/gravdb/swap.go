@@ -11,9 +11,6 @@ import (
 	"github.com/D10Scot/pihole-hardened/gravity/internal/ftl"
 )
 
-// lockWait covers SQLite's own busy timeout with room to spare. Tests shorten it.
-var lockWait = 40 * time.Second
-
 const (
 	locked = "GRAVITY-LOCKED"
 	alive  = "GRAVITY-ALIVE"
@@ -30,7 +27,7 @@ type SwapResult struct {
 // Swap replaces the live database with the finished temporary one.
 //
 // ctx can cancel it until the write lock on the live database is held. From then on it runs to its end under
-// lockedTimeout, so that a stop request cannot leave the swap half done.
+// the limit for locked children, so that a stop request cannot leave the swap half done.
 func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 	var result SwapResult
 	if !u.finished {
@@ -59,7 +56,7 @@ func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 	if session != nil {
 		defer session.Close()
 	}
-	held, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockedTimeout)
+	held, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.limits.locked)
 	defer cancel()
 	if err := u.replace(held, session, original); err != nil {
 		return result, err
@@ -89,8 +86,8 @@ func (u *Update) lockLive(ctx context.Context) (*ftl.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	session.Send(".bail on\n" + busyTimeout + "\nBEGIN IMMEDIATE;\n.print " + locked + "\n")
-	wait, cancel := context.WithTimeout(ctx, lockWait)
+	session.Send(".bail on\n" + u.db.limits.busy + "\nBEGIN IMMEDIATE;\n.print " + locked + "\n")
+	wait, cancel := context.WithTimeout(ctx, u.db.limits.lockWait)
 	defer cancel()
 	// The marker is a shell command, not a SELECT, which would read the schema and fail on a damaged file.
 	if err := session.Expect(wait, locked); err != nil {

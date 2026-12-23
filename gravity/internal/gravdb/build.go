@@ -130,8 +130,6 @@ func (u *Update) copyLive(ctx context.Context) error {
 // a deadlock when a transaction that has been reading wants to write.
 const copyAttempts = 5
 
-var copyPause = 500 * time.Millisecond
-
 func (u *Update) fillRetrying(ctx context.Context, script, source string) error {
 	for attempt := 1; ; attempt++ {
 		err := u.fill(ctx, script, source)
@@ -141,7 +139,7 @@ func (u *Update) fillRetrying(ctx context.Context, script, source string) error 
 		select {
 		case <-ctx.Done():
 			return err
-		case <-time.After(copyPause):
+		case <-time.After(u.db.limits.copyPause):
 		}
 	}
 }
@@ -167,7 +165,7 @@ func (u *Update) fill(ctx context.Context, script, source string) error {
 	}
 	if source == d.Path() {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, lockedTimeout)
+		ctx, cancel = context.WithTimeout(ctx, d.limits.locked)
 		defer cancel()
 	}
 	return d.script(ctx, u.lock, d.tempPath(), script)

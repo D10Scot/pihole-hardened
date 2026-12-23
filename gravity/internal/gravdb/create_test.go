@@ -15,6 +15,7 @@ const created = "SELECT value FROM info WHERE property = 'version'; SELECT addre
 const complete = "21\nhttps://raw.githubusercontent.com/StevenBlack/hosts/master/hosts|Added during install\nok"
 
 func TestCreate(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, t.TempDir())
 	lock := lockDB(t, d)
 	if made, err := d.Create(bg, lock); !made || err != nil {
@@ -34,6 +35,7 @@ func TestCreate(t *testing.T) {
 
 // TestModeIsKept: the new database has the mode of the one it replaces.
 func TestModeIsKept(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, userDir(t))
 	if err := os.Chmod(d.Path(), 0o660); err != nil {
 		t.Fatal(err)
@@ -142,6 +144,7 @@ var killSets = []string{
 
 // TestCreateIsAtomic (R20): gravity.db is either absent or whole, wherever the creation dies.
 func TestCreateIsAtomic(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	betweenSchemaAndRow := false
 	for _, set := range []string{"pwrite64,pwritev2", "fsync,fdatasync", "?rename,?renameat,?renameat2"} {
@@ -184,6 +187,7 @@ func copyOf(t *testing.T, path string) string {
 
 // TestCreateRace (R20): the lock lets exactly one of several creators work.
 func TestCreateRace(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, t.TempDir())
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -233,6 +237,7 @@ func hotJournal(t *testing.T, dst string) {
 
 // TestCreateBesideStaleJournal (R20): a journal left by a deleted database must not be played into the new one.
 func TestCreateBesideStaleJournal(t *testing.T) {
+	t.Parallel()
 	d := newDB(t, t.TempDir())
 	hotJournal(t, d.Path()+"-journal")
 	journal := readFile(t, d.Path()+"-journal")

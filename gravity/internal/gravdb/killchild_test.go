@@ -209,6 +209,7 @@ type killScenario struct {
 // TestKillEachChild (R02, R10): kill every child of an update, on the ordinary path, with a migration and on the
 // restore path, with and without the updater. Nothing is lost and the next run succeeds.
 func TestKillEachChild(t *testing.T) {
+	t.Parallel()
 	for name, scenario := range map[string]func(*testing.T) killScenario{
 		"live": liveScenario, "migration": migrationScenario, "restore": restoreScenario,
 	} {
