@@ -541,8 +541,9 @@ func TestHangingChildIsKilled(t *testing.T) {
 	}
 	t.Run("resync under the swap lock", func(t *testing.T) {
 		t.Parallel()
-		d := others(newDB(t, userDir(t)))
+		d := newDB(t, userDir(t))
 		u := finished(t, d)
+		others(d)
 		check := unchanged(t, d)
 		d.resyncScript = "ATTACH DATABASE '/etc/pihole/gravity.db' AS OLD;" + forever
 		within(t, func() error { _, err := u.Swap(bg); return err })
