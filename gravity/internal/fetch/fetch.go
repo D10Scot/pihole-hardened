@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Config describes a Client. Policy and Resolver are required.
@@ -49,7 +51,8 @@ type Client struct {
 	dial      func(context.Context, netip.AddrPort) (net.Conn, error)
 }
 
-// New checks the configuration and builds a Client.
+// New checks the configuration and builds a Client. It also silences the global
+// logger for the whole process.
 func New(cfg Config) (*Client, error) {
 	if cfg.Policy == nil {
 		return nil, errors.New("fetch: no address policy")
@@ -57,6 +60,12 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Resolver == nil {
 		return nil, errors.New("fetch: no resolver")
 	}
+	// net/http logs "Unsolicited response received on idle HTTP channel" to the
+	// global logger, quoting whatever a server sent before it was asked. Our
+	// stderr is shown on the web page, where a list host could fake success and
+	// a LAN service's banner could be read. Set here so no caller can forget;
+	// the program does not use the global logger itself.
+	log.SetOutput(io.Discard)
 	c := &Client{
 		policy:   cfg.Policy,
 		resolver: cfg.Resolver,
@@ -103,9 +112,12 @@ type Result struct {
 	ETag         string
 	LastModified string
 	SHA256       string // hex, of the unpacked bytes; empty when not modified
-	WireBytes    int64
-	Bytes        int64
-	// Private is true if any hop led to a private address.
+	// WireBytes is the size of the body as sent, still compressed. The limit of
+	// the same name is applied to the connection too; see Limits.
+	WireBytes int64
+	Bytes     int64
+	// Private is true if a private address was judged on some hop, whether or
+	// not it is the one that answered.
 	Private bool
 }
 
@@ -146,6 +158,7 @@ type state struct {
 	sawPublic   bool // an earlier hop answered from a public address
 	sawPrivate  bool
 	lastConnect Class
+	overLimit   bool // the connection sent more than its ceiling
 }
 
 func (s *state) with(f func()) {
@@ -186,6 +199,12 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, v Validators, dst io.
 		st.with(func() { res.Private = st.sawPrivate })
 		return res, nil
 	}
+	// The library reports a cut-off connection in several ways; say why it was.
+	st.with(func() {
+		if st.overLimit && f.cause == nil {
+			f = fail(msgWireLimit)
+		}
+	})
 	// Whatever went wrong, running out of time is the more useful explanation.
 	if err := ctx.Err(); err != nil {
 		f = &failure{"the download was stopped before it finished", err}
@@ -293,16 +312,51 @@ func (c *Client) roundTrip(ctx context.Context, st *state, resolver Resolver, u 
 		req.SetBasicAuth(creds.Username(), password)
 	}
 	// RoundTrip, not http.Client: redirects are ours and no Referer is added.
-	return c.transport(ctx, st, resolver).RoundTrip(req)
+	return c.transport(ctx, st, resolver, c.ceiling(u.Scheme)).RoundTrip(req)
 }
 
-func (c *Client) transport(ctx context.Context, st *state, resolver Resolver) *http.Transport {
+// ceiling is how many bytes one connection may deliver. It is counted on the TCP
+// connection, so status line, headers, chunk framing and body all count. Over
+// TLS the handshake and record framing arrive there too; they get a sixteenth
+// (records of 500 bytes and up) and 64 KiB on top, so that a list just under the
+// limit still fits. The body alone is held to WireBytes exactly, in either case.
+func (c *Client) ceiling(scheme string) int64 {
+	n := c.limits.WireBytes
+	if scheme == "https" {
+		n += n/16 + 64<<10
+	}
+	return n
+}
+
+type countedConn struct {
+	net.Conn
+	st   *state
+	left int64
+}
+
+func (c *countedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.left -= int64(n); c.left < 0 {
+		c.st.with(func() { c.st.overLimit = true })
+		return 0, errTooLarge
+	}
+	return n, err
+}
+
+func (c *Client) transport(ctx context.Context, st *state, resolver Resolver, ceiling int64) *http.Transport {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	return &http.Transport{
 		Proxy: nil,
 		DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
-			return c.connect(ctx, st, resolver, address)
+			conn, err := c.connect(ctx, st, resolver, address)
+			if err != nil {
+				return nil, err
+			}
+			// Only a new connection wipes the last one's verdict, so a retry
+			// that never connects does not lose the reason.
+			st.with(func() { st.overLimit = false })
+			return &countedConn{Conn: conn, st: st, left: ceiling}, nil
 		},
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.roots},
 		Protocols:              protocols,
@@ -337,7 +391,11 @@ func (c *Client) connect(ctx context.Context, st *state, resolver Resolver, addr
 			return nil, errResolve
 		}
 	}
-	lastErr := errNotAllowed
+	type target struct {
+		address netip.Addr
+		class   Class
+	}
+	var targets []target
 	for _, a := range candidates {
 		class := c.policy(a)
 		if a.Zone() != "" {
@@ -351,17 +409,30 @@ func (c *Client) connect(ctx context.Context, st *state, resolver Resolver, addr
 				allowed = !st.sawPublic
 			}
 		})
-		if !allowed {
-			continue
+		if allowed {
+			targets = append(targets, target{a, class})
 		}
-		dialCtx, cancel := context.WithTimeout(ctx, c.limits.ConnectTimeout)
-		conn, err := c.dial(dialCtx, netip.AddrPortFrom(a, uint16(port)))
-		cancel()
+	}
+
+	// One budget for all the addresses, shared out so that dead ones at the
+	// front cannot use it up, but never so thinly that a slow one cannot answer.
+	budget, cancel := context.WithTimeout(ctx, c.limits.ConnectTimeout)
+	defer cancel()
+	deadline, _ := budget.Deadline()
+	lastErr := errNotAllowed
+	for i, t := range targets {
+		share := max(time.Until(deadline)/time.Duration(len(targets)-i), c.limits.MinConnectShare)
+		dialCtx, cancelDial := context.WithTimeout(budget, share)
+		conn, err := c.dial(dialCtx, netip.AddrPortFrom(t.address, uint16(port)))
+		cancelDial()
 		if err == nil {
-			st.with(func() { st.lastConnect = class })
+			st.with(func() { st.lastConnect = t.class })
 			return conn, nil
 		}
 		lastErr = err
+		if budget.Err() != nil {
+			break
+		}
 	}
 	return nil, lastErr
 }
@@ -386,6 +457,8 @@ func transportFailure(err error) *failure {
 
 var errTooLarge = errors.New("too large")
 
+const msgWireLimit = "the list is larger than the download limit"
+
 type wireCounter struct {
 	r      io.Reader
 	n, max int64
@@ -403,10 +476,7 @@ func (w *wireCounter) Read(p []byte) (int, error) {
 // body unpacks the response into dst. Compression is handled here rather than
 // by the transport so that both sizes can be bounded.
 func (c *Client) body(ctx context.Context, res *Result, resp *http.Response, dst io.Writer, spaceCheck func() error) *failure {
-	const (
-		msgBroken    = "the download ended early or was damaged"
-		msgWireLimit = "the list is larger than the download limit"
-	)
+	const msgBroken = "the download ended early or was damaged"
 	wire := &wireCounter{r: resp.Body, max: c.limits.WireBytes}
 	var src io.Reader = wire
 	broken := func(err error) *failure {

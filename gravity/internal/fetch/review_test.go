@@ -1,0 +1,257 @@
+package fetch
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+// speakFirst sends bytes on every connection before being asked anything.
+func speakFirst(e *env, ip string, secure bool) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { l.Close() })
+	e.backends[netip.MustParseAddr(ip)] = l.Addr().String()
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				var out net.Conn = conn
+				if secure {
+					// TLS 1.2 lets the server's data follow its last handshake
+					// message without waiting for the client.
+					s := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{testCert}, MaxVersion: tls.VersionTLS12})
+					if s.Handshake() != nil {
+						return
+					}
+					out = s
+				}
+				io.WriteString(out, "  [\u2713] Done. SSH-2.0-banner\r\n")
+				io.Copy(io.Discard, out)
+			}()
+		}
+	}()
+}
+
+func fetchFromTalkers(t *testing.T) {
+	e := newEnv(t)
+	speakFirst(e, pubA, false)
+	speakFirst(e, pubB, true)
+	c := e.client(func(cfg *Config) {
+		cfg.AllowHTTPHosts = []string{"lists.example"}
+		cfg.FallbackResolver = nil
+		// The delay lets the server's bytes be there before the request is.
+		cfg.Dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
+			conn, err := e.dial(ctx, a)
+			time.Sleep(10 * time.Millisecond)
+			return conn, err
+		}
+	})
+	for range 30 {
+		for _, u := range []string{"http://lists.example/", "https://other.example/"} {
+			if _, _, err := get(c, u); err == nil {
+				t.Fatalf("%s: a server that speaks first was believed", u)
+			}
+		}
+	}
+}
+
+func TestServerSpeakingFirstIsNeverLogged(t *testing.T) {
+	const child = "GRAVITY_TEST_SPEAK_FIRST"
+	if os.Getenv(child) != "" {
+		// A fresh process, with the global logger still on stderr.
+		fetchFromTalkers(t)
+		return
+	}
+	t.Run("global logger", func(t *testing.T) {
+		var logged bytes.Buffer
+		previous := log.Writer()
+		defer log.SetOutput(previous)
+		log.SetOutput(&logged)
+		fetchFromTalkers(t)
+		log.SetOutput(previous)
+		if logged.Len() != 0 {
+			t.Errorf("server bytes reached the global logger %d times, first: %.200s",
+				strings.Count(logged.String(), "Unsolicited"), logged.String())
+		}
+	})
+	t.Run("stderr", func(t *testing.T) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestServerSpeakingFirstIsNeverLogged$", "-test.count=1")
+		cmd.Env = append(os.Environ(), child+"=1")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("server bytes reached stderr %d times, first: %.200s",
+				strings.Count(stderr.String(), "Unsolicited"), stderr.String())
+		}
+	})
+}
+
+// blackHoles makes the dial to every address without a backend hang, and
+// records how long each attempt was given.
+func blackHoles(e *env, cfg *Config, given *[]time.Duration) {
+	cfg.Dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
+		deadline, _ := ctx.Deadline()
+		*given = append(*given, time.Until(deadline))
+		if _, ok := e.backends[a.Addr()]; ok {
+			return e.dial(ctx, a)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+}
+
+var dead = []string{"8.8.8.1", "8.8.8.2", "8.8.8.3", "8.8.8.4"}
+
+func TestDeadAddressesShareOneConnectBudget(t *testing.T) {
+	e := newEnv(t)
+	e.serve(pubA, body("a.example\n"))
+	e.system.set("lists.example", append(append([]string{}, dead...), pubA)...)
+	var given []time.Duration
+	cfg := e.config()
+	cfg.Limits = Limits{ConnectTimeout: time.Second, MinConnectShare: 20 * time.Millisecond, ListTimeout: 8 * time.Second}
+	blackHoles(e, &cfg, &given)
+	c, _ := New(cfg)
+	start := time.Now()
+	_, _, err := get(c, "https://lists.example/")
+	if took := time.Since(start); err != nil || took > 1500*time.Millisecond {
+		t.Errorf("four dead addresses before a live one: %v after %v; attempts were given %v", err, took, given)
+	}
+
+	given = nil
+	e.system.set("lists.example", dead...)
+	start = time.Now()
+	_, _, err = get(c, "https://lists.example/")
+	if took := time.Since(start); took > 1500*time.Millisecond {
+		t.Errorf("only dead addresses: %v, more than the one budget", took)
+	}
+	wantError(t, err, "timed out")
+}
+
+func TestConnectShareHasAFloor(t *testing.T) {
+	e := newEnv(t)
+	e.system.set("lists.example", dead...)
+	var given []time.Duration
+	cfg := e.config()
+	cfg.FallbackResolver = nil
+	cfg.Limits = Limits{ConnectTimeout: time.Second, MinConnectShare: 400 * time.Millisecond}
+	blackHoles(e, &cfg, &given)
+	c, _ := New(cfg)
+	get(c, "https://lists.example/")
+	if len(given) != 3 || given[0] < 350*time.Millisecond || given[1] < 350*time.Millisecond {
+		t.Errorf("attempts were given %v, want at least 400ms each until the second is used up", given)
+	}
+}
+
+func TestHangingLookupStillReachesUpstream(t *testing.T) {
+	e := newEnv(t)
+	e.upstream.set("lists.example", pubA)
+	e.serve(pubA, body("a.example\n"))
+	c := e.client(func(cfg *Config) {
+		cfg.Resolver = hangingResolver{}
+		cfg.Limits = Limits{ConnectTimeout: 200 * time.Millisecond, ListTimeout: 2 * time.Second}
+	})
+	if _, _, err := get(c, "https://lists.example/"); err != nil {
+		t.Errorf("a system resolver that never answers kept the upstream server from being asked: %v", err)
+	}
+}
+
+type recordingResolver struct{ asked []string }
+
+func (r *recordingResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	r.asked = append(r.asked, host)
+	return nil, nil
+}
+
+func TestUpstreamQueryIsRooted(t *testing.T) {
+	resolver, err := UpstreamResolver("9.9.9.9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := &recordingResolver{}
+	resolver.(*upstreamResolver).r = recorder
+	for _, host := range []string{"unbound", "lists.example", "lists.example."} {
+		resolver.LookupNetIP(context.Background(), "ip", host)
+	}
+	want := "unbound. lists.example. lists.example."
+	if got := strings.Join(recorder.asked, " "); got != want {
+		t.Errorf("queried %q, want %q: an unrooted name is open to the search domains", got, want)
+	}
+}
+
+func TestNotModifiedBringsNewValidators(t *testing.T) {
+	e := newEnv(t)
+	e.serve(pubA, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("ETag", `"v2"`)
+		w.Header().Set("Last-Modified", "later")
+		w.WriteHeader(304)
+	})
+	res, err := e.client().Fetch(context.Background(), "https://lists.example/", Validators{`"v1"`, "then"}, io.Discard, nil)
+	if err != nil || res.ETag != `"v2"` || res.LastModified != "later" {
+		t.Errorf("the validators of the 304 were ignored: %q %q %v", res.ETag, res.LastModified, err)
+	}
+}
+
+func TestHeadersAndFramingCountTowardsTheWireLimit(t *testing.T) {
+	for name, handler := range map[string]http.HandlerFunc{
+		"headers": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Big", strings.Repeat("a", 8<<10))
+			io.WriteString(w, "a.example\n")
+		},
+		// 1000 bytes of body in chunks of one byte is about 6000 on the wire.
+		"chunk framing": func(w http.ResponseWriter, _ *http.Request) {
+			for range 1000 {
+				io.WriteString(w, "a")
+				w.(http.Flusher).Flush()
+			}
+		},
+	} {
+		e := newEnv(t)
+		e.servePlain(pubA, handler)
+		c := e.client(func(cfg *Config) {
+			cfg.AllowHTTPHosts = []string{"lists.example"}
+			cfg.Limits.WireBytes = 4 << 10
+		})
+		_, got, err := get(c, "http://lists.example/")
+		if err == nil || err.Error() != msgWireLimit {
+			t.Errorf("%s: not counted towards the limit: %v (%d bytes of body accepted)", name, err, len(got))
+		}
+	}
+}
+
+func TestListJustUnderTheWireLimitFitsOverTLS(t *testing.T) {
+	const size = 1 << 20
+	e := newEnv(t)
+	// Small writes make many small TLS records and chunks, the costly case.
+	e.serve(pubA, func(w http.ResponseWriter, _ *http.Request) {
+		piece := strings.Repeat("a", 511) + "\n"
+		for range size / len(piece) {
+			io.WriteString(w, piece)
+			w.(http.Flusher).Flush()
+		}
+	})
+	c := e.client(func(cfg *Config) { cfg.Limits.WireBytes = size })
+	res, _, err := get(c, "https://lists.example/")
+	if err != nil || res.Bytes != size {
+		t.Errorf("a list at the limit was refused for its TLS and framing overhead: %v (%d bytes)", err, res.Bytes)
+	}
+}
