@@ -17,8 +17,7 @@ ARG APP_VERSION
 ARG APP_COMMIT
 ARG WEB_VERSION
 ARG WEB_COMMIT
-ARG CORE_VERSION
-ARG CORE_COMMIT
+# The CORE_ arguments are declared further down, just before their use, so that a core bump does not recompile FTL.
 # Deviation KD-001: package versions are whatever the signed DHI index holds today; the exact set used is recorded in the image
 # at /usr/share/doc/pihole/build-apk-packages.txt.
 # hadolint ignore=DL3018
@@ -41,9 +40,7 @@ RUN set -eux \
  && git clone --depth 1 --branch "${APP_VERSION}" https://github.com/pi-hole/FTL.git ftl \
  && { test "$(git -C ftl rev-parse HEAD)" = "${APP_COMMIT}" || { echo "pin check: FTL tag ${APP_VERSION} resolves to $(git -C ftl rev-parse HEAD), expected APP_COMMIT ${APP_COMMIT}" >&2; false; }; } \
  && git clone --depth 1 --branch "${WEB_VERSION}" https://github.com/pi-hole/web.git web \
- && { test "$(git -C web rev-parse HEAD)" = "${WEB_COMMIT}" || { echo "pin check: web tag ${WEB_VERSION} resolves to $(git -C web rev-parse HEAD), expected WEB_COMMIT ${WEB_COMMIT}" >&2; false; }; } \
- && git clone --depth 1 --branch "${CORE_VERSION}" https://github.com/pi-hole/pi-hole.git core \
- && { test "$(git -C core rev-parse HEAD)" = "${CORE_COMMIT}" || { echo "pin check: core tag ${CORE_VERSION} resolves to $(git -C core rev-parse HEAD), expected CORE_COMMIT ${CORE_COMMIT}" >&2; false; }; }
+ && { test "$(git -C web rev-parse HEAD)" = "${WEB_COMMIT}" || { echo "pin check: web tag ${WEB_VERSION} resolves to $(git -C web rev-parse HEAD), expected WEB_COMMIT ${WEB_COMMIT}" >&2; false; }; }
 # Static FTL. Optional dnsmasq features that would link extra libraries are turned off explicitly (readline also drops
 # GPL-3.0 code and only served the interactive pihole-FTL lua/sqlite3 shells). The configure output is checked so that a
 # missing mbedtls cannot silently produce a build without TLS. (A missing gmp, nettle or idn2 already makes CMake fail
@@ -73,27 +70,43 @@ RUN set -eux \
  && printf 'root:x:0:\npihole:x:65532:\n' > /out/ro/etc/group \
  && test -f /out/ro/var/www/html/admin/index.lp && test -d /out/ro/var/www/html/admin/vendor \
  && { test -z "$(find /out/ro/var/www/html/admin -name 'package*.json')" || { echo "web check: lint tooling package*.json would ship in the image" >&2; false; }; }
+# pi-hole core: the SQL scripts that gravity/ embeds, and its licence. Nothing else of it is used. gravity/ is a port of
+# two of its shell scripts, so a change in either stops the build until someone has compared the port again.
+ARG CORE_VERSION
+ARG CORE_COMMIT
+WORKDIR /src
+RUN set -eux \
+ && git clone --depth 1 --branch "${CORE_VERSION}" https://github.com/pi-hole/pi-hole.git core \
+ && { test "$(git -C core rev-parse HEAD)" = "${CORE_COMMIT}" || { echo "pin check: core tag ${CORE_VERSION} resolves to $(git -C core rev-parse HEAD), expected CORE_COMMIT ${CORE_COMMIT}" >&2; false; }; } \
+ && { printf '%s  %s\n' \
+        642a2a29a98dc7aa5027280bc42b5111154054d37e234a10bcf86ff04daa2f1c core/gravity.sh \
+        a1736eb095518a5e7812a2b16028c8f24b46ac3969ecb95bd0e68075bb7a1197 core/advanced/Scripts/database_migration/gravity-db.sh \
+      | sha256sum -c - || { echo "port check: core ${CORE_VERSION} changed gravity.sh or gravity-db.sh. Compare gravity/ (the Go port) with the new scripts, then record their SHA-256 here and the version in docs/gravity-design.md" >&2; false; }; }
 # Licence notices (STANDARD 9.1): upstream licence files, notices kept only in source headers, the build-time apk set and
 # component versions. LICENSE texts for the GPL-2.0, LGPL-3.0 and Apache-2.0 alternatives of the apk libraries come from the repo.
 COPY notices/ /out/doc/licenses/
 RUN set -eux \
- && sh /usr/local/bin/collect-notices /src/ftl /src/web /out/doc/licenses \
- && printf 'Corresponding source for this image (EUPL-1.2 Art. 5, GPL, LGPL):\n\npi-hole/FTL  %s  commit %s  https://github.com/pi-hole/FTL\npi-hole/web  %s  commit %s  https://github.com/pi-hole/web\nBuild recipe: https://github.com/D10Scot/pihole-hardened (Dockerfile, scripts/)\nNo source patch to FTL or web is applied.\nSource of the statically linked libraries (versions in build-apk-packages.txt) is not bundled; it is offered in writing below.\n\n' \
-      "${APP_VERSION}" "${APP_COMMIT}" "${WEB_VERSION}" "${WEB_COMMIT}" > /out/doc/SOURCE.txt \
+ && sh /usr/local/bin/collect-notices /src/ftl /src/web /out/doc/licenses /src/core "$(go env GOROOT)" \
+ && printf 'Corresponding source for this image (EUPL-1.2 Art. 5, GPL, LGPL):\n\npi-hole/FTL  %s  commit %s  https://github.com/pi-hole/FTL\npi-hole/web  %s  commit %s  https://github.com/pi-hole/web\npi-hole/pi-hole  %s  commit %s  https://github.com/pi-hole/pi-hole\nBuild recipe: https://github.com/D10Scot/pihole-hardened (Dockerfile, scripts/, gravity/)\nNo source patch to FTL or web is applied. /usr/local/bin/pihole is built from gravity/, a Go port of pi-hole gravity.sh (EUPL-1.2).\nSource of the statically linked libraries (versions in build-apk-packages.txt) is not bundled; it is offered in writing below.\n\n' \
+      "${APP_VERSION}" "${APP_COMMIT}" "${WEB_VERSION}" "${WEB_COMMIT}" "${CORE_VERSION}" "${CORE_COMMIT}" > /out/doc/SOURCE.txt \
  && cat /out/doc/licenses/WRITTEN-OFFER.txt >> /out/doc/SOURCE.txt \
  && apk list -I 2>/dev/null | sort > /out/doc/build-apk-packages.txt \
  && { test -s /out/doc/build-apk-packages.txt || { echo "apk list check: build-apk-packages.txt is empty" >&2; false; }; } \
  && { grep -q '^mbedtls-static-' /out/doc/build-apk-packages.txt || { echo "apk list check: mbedtls-static is not in the recorded package set" >&2; false; }; }
-# Go build skeleton: vet, test against the FTL built above, static build. Kept last in this stage so that a change under
-# gravity/ does not invalidate the FTL compile layer. The binary is not installed in the image yet.
+# gravity/: the pihole command. Vet and all tests run without network against the FTL built above, then the static
+# build. Kept last in this stage so that a change under gravity/ does not invalidate the FTL compile layer.
+COPY scripts/gravity-sql.sh /usr/local/bin/gravity-sql
 WORKDIR /src/gravity
 COPY gravity/ ./
+# The SQL scripts come from the pinned clone only: gravity-sql removes whatever the context carried in sql/.
 RUN --network=none set -eux \
- && export CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-mod=readonly PIHOLE_FTL=/build/pihole-FTL \
+ && sh /usr/local/bin/gravity-sql /src/core /src/gravity/sql \
+ && export CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-mod=readonly PIHOLE_FTL=/build/pihole-FTL GRAVITY_SQL=/src/gravity/sql \
  && go version \
  && go vet ./... \
- && go test -v -count=1 ./... \
- && go build -trimpath -buildvcs=false -o /build/gravity .
+ && go test -count=1 ./... \
+ && go build -trimpath -buildvcs=false -o /build/gravity . \
+ && install -D -m 0755 /build/gravity /out/ro/usr/local/bin/pihole
 
 FROM dhi.io/static:20261020-musl-alpine3.24@sha256:1fedb2a0c3f6cc63916c42a94447ee936bfb73f877ce8904cb7acf76ae2466de
 ARG APP_VERSION
@@ -103,7 +116,7 @@ ARG WEB_COMMIT
 LABEL org.opencontainers.image.source="https://github.com/D10Scot/pihole-hardened" \
       org.opencontainers.image.title="pihole" \
       org.opencontainers.image.description="Unofficial hardened Pi-hole FTL and web interface. Not affiliated with Pi-hole LLC." \
-      org.opencontainers.image.licenses="EUPL-1.2 AND (GPL-2.0-only OR GPL-3.0-only) AND GPL-2.0-or-later AND LGPL-3.0-or-later AND Apache-2.0 AND MIT" \
+      org.opencontainers.image.licenses="EUPL-1.2 AND (GPL-2.0-only OR GPL-3.0-only) AND GPL-2.0-or-later AND LGPL-3.0-or-later AND Apache-2.0 AND MIT AND BSD-3-Clause" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.revision="${APP_COMMIT}" \
       io.github.d10scot.pihole.web.version="${WEB_VERSION}" \
@@ -115,7 +128,7 @@ USER 65532:65532
 # Hardened defaults, baked in so the published image behaves as smoke-tested. DNS and the web interface listen on
 # unprivileged ports (map host 53 to 1053), so no capability is needed. NTP server/client and nice are off: they would
 # need NET_BIND_SERVICE, SYS_TIME and SYS_NICE. Per-query log lines go to stderr (docker log rotation applies).
-# Fail closed (KD-014): upstream's image generates a random web password when none is set; this image has no start script.
+# Fail closed (KD-014): upstream's image generates a random web password when none is set; this image does not.
 # A non-empty pwhash that is not a valid hash can never match a password, so the web interface and API refuse every login
 # until the operator sets FTLCONF_webserver_api_password (FTL then computes the hash and replaces this value; tests/smoke.sh).
 ENV TZ=UTC \
@@ -130,4 +143,5 @@ ENV TZ=UTC \
 EXPOSE 1053/tcp 1053/udp 8080/tcp 8443/tcp
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
   CMD ["/usr/bin/pihole-FTL", "wait-for", "FTL started on", "/var/log/pihole/FTL.log", "1", "0"]
-ENTRYPOINT ["/usr/bin/pihole-FTL", "no-daemon"]
+# Prepares the gravity database, leaves a first update running and then becomes "pihole-FTL no-daemon" (gravity/).
+ENTRYPOINT ["/usr/local/bin/pihole", "start"]
