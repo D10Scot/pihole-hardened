@@ -53,7 +53,7 @@ blocklist database. This file is the contract the code and its reviews are check
 - Nothing works: exit 1, live file kept.
 - Tests `TestForeignKeyViolationKeepsLiveData`, `TestDamagedLiveRestoresNewestGoodBackup`, `TestNoBackupKeepsLive`. Break: use the backup although the live file is readable.
 
-**R06 Backup.** After R05 copy the temporary database to `gravity_backups/gravity.db.new` and fsync it. It holds the user's groups, clients, domains and lists as they were at the start of the run. After a successful swap, rotate to `gravity.db.1` ... `.10`. The live file is never emptied or vacuumed.
+**R06 Backup.** After R05 copy the temporary database to `gravity_backups/gravity.db.new` and fsync it. It holds the user's groups, clients, domains and lists as they were at the start of the run. After a successful swap, rotate to `gravity.db.1` ... `.10`. A backup that a restore had to skip is moved to `gravity.db.skipped.1` (the newest two are kept) and named in the output, so that later runs do not rotate it away. The live file is never emptied or vacuumed.
 - Test `TestBackupRotation`. Break: rotate before the swap (with a failing swap, a backup slot is lost).
 
 **R07 Lists.** Read `id`, `type`, `hex(address)` from `vw_adlist` of the temporary database. Accept ids 1 to 2147483647 (FTL's parser uses `atoi`), type 0 (block) or 1 (allow), address up to 4096 bytes without control characters or spaces. Others are reported and skipped. More than 1,000 enabled lists: the rest count as failed.
