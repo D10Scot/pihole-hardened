@@ -28,6 +28,7 @@ type world struct {
 	spaced  int
 	set     gravdb.ListSet
 	restore *gravdb.Restore
+	over    []gravdb.List
 	// Errors by step name: "build", "lists", "finish", "swap", "parse 1", "failed 1", "store 1", "newtemp 1".
 	errs map[string]error
 	// bodies and fetchErrs are by address; cached holds the copies by list id.
@@ -83,10 +84,11 @@ func (w *world) CheckSpace(uint64) error {
 	}
 	return nil
 }
-func (w *world) Build(context.Context) error   { return w.did("build") }
-func (w *world) Restored() *gravdb.Restore     { return w.restore }
-func (w *world) Finish(context.Context) error  { return w.did("finish") }
-func (w *world) Discard(context.Context) error { return w.did("discard") }
+func (w *world) OverLimit(gravdb.ListSet) []gravdb.List { return w.over }
+func (w *world) Build(context.Context) error            { return w.did("build") }
+func (w *world) Restored() *gravdb.Restore              { return w.restore }
+func (w *world) Finish(context.Context) error           { return w.did("finish") }
+func (w *world) Discard(context.Context) error          { return w.did("discard") }
 func (w *world) Lists(context.Context) (gravdb.ListSet, error) {
 	return w.set, w.did("lists")
 }
@@ -513,4 +515,25 @@ func TestSwappingIsAnnounced(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.order("announce true", "swap", "announce false")
+}
+
+// Enabled lists over the limit were not used, but their copies are all that is left of them if the limit is no longer
+// exceeded and their host is down.
+func TestPruneKeepsListsOverTheLimit(t *testing.T) {
+	w := newWorld(t, "a:1")
+	w.set.Excess, w.over = 1, []gravdb.List{{ID: 1001, Address: "z:over"}}
+	if _, err := w.update(); err != nil {
+		t.Fatal(err)
+	}
+	w.index("prune map[1:a:1 1001:z:over]")
+
+	// Only counted: which copies to keep is not known, so all are.
+	w = newWorld(t, "a:1")
+	w.set.Excess = 1
+	if _, err := w.update(); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.matching("prune"); len(got) != 0 {
+		t.Errorf("pruned without knowing the lists over the limit: %q", got)
+	}
 }

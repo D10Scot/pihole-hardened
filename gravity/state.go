@@ -25,6 +25,21 @@ type dbState struct {
 // ready is a database that FTL can use and that has been filled once.
 func (s dbState) ready() bool { return s.version == gravdb.SchemaVersion && !s.updated.IsZero() }
 
+// blockingQuery is a database that blocks something, or has no block list to block with. EXISTS stops at the first row,
+// so it costs the same with millions.
+const blockingQuery = `SELECT EXISTS (SELECT 1 FROM gravity)
+  OR NOT EXISTS (SELECT 1 FROM adlist WHERE enabled = 1 AND type = 0);`
+
+// filled reports whether the database is ready for FTL and its blocking is not empty. A run that could download nothing
+// leaves it ready and empty, for one in a container that started before its network.
+func (a *app) filled(ctx context.Context, s dbState) (bool, error) {
+	if !s.ready() {
+		return false, nil
+	}
+	out, err := a.queryDatabase(ctx, blockingQuery)
+	return out == "1", err
+}
+
 const stateQuery = `SELECT coalesce((SELECT value FROM info WHERE property = 'version'), 0),
   coalesce((SELECT value FROM info WHERE property = 'updated'), 0);`
 
@@ -41,15 +56,11 @@ func (a *app) state(ctx context.Context) (dbState, error) {
 	if info.Size() == 0 {
 		return dbState{}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	res, err := a.runner().Run(ctx, ftlchild.Command{
-		Args: []string{"sqlite3", "-ni", a.gravityDB(), ".timeout 30000", stateQuery},
-	})
+	out, err := a.queryDatabase(ctx, stateQuery)
 	if err != nil {
-		return dbState{}, fmt.Errorf("reading the gravity database: %w", err)
+		return dbState{}, err
 	}
-	version, updated, _ := strings.Cut(strings.TrimSpace(res.Stdout), "|")
+	version, updated, _ := strings.Cut(out, "|")
 	var s dbState
 	var seconds int64
 	if s.version, err = strconv.Atoi(version); err == nil {
@@ -62,4 +73,17 @@ func (a *app) state(ctx context.Context) (dbState, error) {
 		s.updated = time.Unix(seconds, 0)
 	}
 	return s, nil
+}
+
+// queryDatabase runs one statement on the live database, which must exist.
+func (a *app) queryDatabase(ctx context.Context, query string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	res, err := a.runner().Run(ctx, ftlchild.Command{
+		Args: []string{"sqlite3", "-ni", a.gravityDB(), ".timeout 30000", query},
+	})
+	if err != nil {
+		return "", fmt.Errorf("reading the gravity database: %w", err)
+	}
+	return strings.TrimSpace(res.Stdout), nil
 }

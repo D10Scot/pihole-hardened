@@ -59,6 +59,7 @@ func runSchedule(lastSuccess time.Duration, results ...error) (waits []time.Dura
 			return err
 		},
 		succeeded: func(time.Time) { successes++ },
+		retrying:  func(error, time.Duration) {},
 	}
 	// The wait after the last attempt ends the loop.
 	clock.onWait = func(w int) {
@@ -130,6 +131,7 @@ func stopped(t *testing.T, swapping bool) (returnedEarly bool) {
 		stopWait:  100 * time.Millisecond,
 		jitter:    func() time.Duration { return 0 },
 		succeeded: func(time.Time) {},
+		retrying:  func(error, time.Duration) {},
 		attempt: func(context.Context) error {
 			close(began)
 			<-release
@@ -318,6 +320,52 @@ func TestFirstRunExitsWhenReady(t *testing.T) {
 	if code := f.a.firstRun(); code != 0 || len(clock.waits) != 0 || f.out.String() != "" {
 		t.Errorf("exit %d, waits %v, output %q", code, clock.waits, f.out)
 	}
+}
+
+// A container that came up before its network: the first run gives up, and the next start fills the database.
+func TestFirstRunTriesAgainAtTheNextStartWhileNothingIsBlocked(t *testing.T) {
+	f, clock := firstRunFixture(t)
+	if code := f.a.firstRun(); code != 1 {
+		t.Fatalf("exit %d with the network down", code)
+	}
+	for _, want := range []string{
+		"No list could be downloaded. Trying again in 10s, at ",
+		"tried again at the next start",
+	} {
+		if !strings.Contains(f.out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, f.out)
+		}
+	}
+	f.expect("an update time although nothing is blocked",
+		f.sql("SELECT count(*) FROM info WHERE property = 'updated';"), "1")
+
+	f.body("/l", "a.example\n")
+	f.out.reset()
+	clock.waits = nil
+	if code := f.a.firstRun(); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, f.out)
+	}
+	f.expect("domains", f.domains("gravity"), "a.example")
+
+	// Now it blocks: the start after that leaves at once, whatever the lists do.
+	hold(f)
+	f.out.reset()
+	if code := f.a.firstRun(); code != 0 || f.out.String() != "" {
+		t.Errorf("a filled database was updated again: exit %d, output %q", code, f.out)
+	}
+}
+
+// The scheduler's log says why it will try again, and an empty database is not taken for a recent success.
+func TestSchedulerSaysItWillRetry(t *testing.T) {
+	f := newFixture(t)
+	f.create()
+	f.lists(listRow{id: 1, path: "/l"})
+	f.mustUpdate() // downloads nothing, and sets the update time
+	p := f.command(testConfig{}, "scheduler").start(t)
+	defer p.cmd.Process.Kill()
+	until(t, "the scheduler to announce a retry", 30*time.Second, func() bool {
+		return strings.Contains(p.text(), "No list could be downloaded. Trying again in 5m0s, at ")
+	})
 }
 
 // An old database that already has an update time is still not ready: FTL cannot use its schema.

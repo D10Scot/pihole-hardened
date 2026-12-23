@@ -22,7 +22,7 @@ func (a *app) firstRun() int {
 	fetchedNothing := false
 	for wait := firstRunRetry; ; wait = min(2*wait, firstRunMaxRetry) {
 		// Looked at before every attempt: whoever held the lock may have done the work.
-		if state, err := a.state(ctx); err == nil && state.ready() && !fetchedNothing {
+		if !fetchedNothing && a.alreadyFilled(ctx) {
 			return 0
 		}
 		// The lock is taken and released inside, so that the button works between attempts.
@@ -36,10 +36,24 @@ func (a *app) firstRun() int {
 			fetchedNothing = true
 		}
 		if a.clock.Now().Add(wait).After(giveUp) {
-			a.out.Line("  [✗] Giving up on the first update; run it from the web interface")
+			if err == nil {
+				a.out.Line("  [✗] No list could be downloaded")
+			}
+			a.out.Line("  [✗] Giving up on the first update for now; it is tried again at the next start, " +
+				"or run it from the web interface")
 			return 1
 		}
-		a.out.Line("  [i] Trying the first update again in %s", wait)
+		a.retrying(err, wait)
 		<-a.clock.After(wait)
 	}
+}
+
+// alreadyFilled is false also when the database cannot be read: the update then says what is wrong.
+func (a *app) alreadyFilled(ctx context.Context) bool {
+	state, err := a.state(ctx)
+	if err != nil {
+		return false
+	}
+	filled, err := a.filled(ctx, state)
+	return err == nil && filled
 }

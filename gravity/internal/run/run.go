@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/D10Scot/pihole-hardened/gravity/internal/gravdb"
@@ -197,8 +198,14 @@ func (u *update) swap(ctx context.Context) error {
 
 // prune removes the copies of lists that are gone. It runs only after a successful swap.
 func (u *update) prune(set gravdb.ListSet) {
+	over := u.rebuild.OverLimit(set)
+	// An enabled list keeps its copy whether this run used it or not. With some of them unknown nothing is removed.
+	if len(over) < set.Excess {
+		u.out.Line("  [i] Cached copies were not cleaned up, because of the lists over the limit")
+		return
+	}
 	enabled := map[int64]string{}
-	for _, l := range set.Lists {
+	for _, l := range slices.Concat(set.Lists, over) {
 		enabled[int64(l.ID)] = l.Address
 	}
 	if err := u.cache.Prune(enabled); err != nil {

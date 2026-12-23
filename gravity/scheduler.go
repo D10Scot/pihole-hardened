@@ -37,6 +37,16 @@ func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d
 // errNothingDownloaded makes a run without a single download one to retry, although it completed.
 var errNothingDownloaded = errors.New("no list could be downloaded")
 
+// retrying tells whoever reads the log that another attempt will be made, and when. The run before it may have ended
+// with the success line: err is nil or errNothingDownloaded if all it failed at was downloading.
+func (a *app) retrying(err error, wait time.Duration) {
+	why := "The update failed"
+	if err == nil || errors.Is(err, errNothingDownloaded) {
+		why = "No list could be downloaded"
+	}
+	a.out.Line("  [✗] %s. Trying again in %s, at %s", why, wait, a.clock.Now().Add(wait).UTC().Format("15:04:05 UTC"))
+}
+
 // schedule is the scheduler's loop.
 type schedule struct {
 	clock clock
@@ -46,8 +56,10 @@ type schedule struct {
 	swapping func() bool
 	// succeeded records a success for scheduler-health.
 	succeeded func(time.Time)
-	jitter    func() time.Duration
-	stopWait  time.Duration
+	// retrying announces the next attempt after a failure.
+	retrying func(error, time.Duration)
+	jitter   func() time.Duration
+	stopWait time.Duration
 }
 
 // run updates now, unless the last success is fresh, and then keeps the database up to date until ctx ends.
@@ -72,6 +84,7 @@ func (s schedule) run(ctx context.Context, lastSuccess time.Time) {
 			wait = busyRetry
 		case err != nil:
 			wait, backoff = backoff, min(2*backoff, maxBackoff)
+			s.retrying(err, wait)
 		default:
 			s.succeeded(s.clock.Now())
 			wait, backoff = week+s.jitter(), firstBackoff
@@ -110,7 +123,14 @@ func (a *app) scheduler() int {
 	if err != nil {
 		a.out.Line("  [i] %v", err)
 	}
-	health := a.newHealth(state.updated)
+	// An update time on an empty database is from a run that downloaded nothing, which is no success.
+	lastSuccess := state.updated
+	if state.ready() {
+		if filled, err := a.filled(ctx, state); err != nil || !filled {
+			lastSuccess = time.Time{}
+		}
+	}
+	health := a.newHealth(lastSuccess)
 	if err := a.saveHealth(health); err != nil {
 		a.out.Line("  [✗] Could not write the scheduler's state: %v", err)
 		return 1
@@ -118,6 +138,7 @@ func (a *app) scheduler() int {
 	var swapping atomic.Bool
 	schedule{
 		clock:    a.clock,
+		retrying: a.retrying,
 		swapping: swapping.Load,
 		stopWait: a.timing.stopWait,
 		jitter:   func() time.Duration { return rand.N(weekJitter) },
@@ -143,7 +164,7 @@ func (a *app) scheduler() int {
 			}
 			return err
 		},
-	}.run(ctx, state.updated)
+	}.run(ctx, lastSuccess)
 	a.out.Line("  [i] Scheduler stopped")
 	return 0
 }
