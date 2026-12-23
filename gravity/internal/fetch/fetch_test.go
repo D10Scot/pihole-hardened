@@ -77,8 +77,8 @@ func TestDownload(t *testing.T) {
 		t.Errorf("result %+v body %q", res, got)
 	}
 	if request.URL.RequestURI() != "/hosts?x=1" || request.Header.Get("Accept-Encoding") != "gzip" ||
-		request.Header.Get("Referer") != "" || request.Header.Get("Authorization") != "" {
-		t.Errorf("request %s %v", request.URL, request.Header)
+		request.Header.Get("Referer") != "" || request.Header.Get("Authorization") != "" || !request.Close {
+		t.Errorf("request %s %v, connection closed after it: %v", request.URL, request.Header, request.Close)
 	}
 }
 
