@@ -13,13 +13,17 @@ INSERT INTO blacklist (domain) VALUES ('denied.example');
 INSERT INTO regex (domain) VALUES ('^ads\.');
 INSERT INTO adlist (address) VALUES ('https://lists.example/block');`
 
-// atVersion is a database with the v1 data, upgraded to v by upstream's scripts.
+// atVersion is a database with the v1 data, upgraded to v by upstream's scripts. From version 5 it has a client, added
+// before later scripts add the date columns.
 func atVersion(t *testing.T, path string, v int) {
 	t.Helper()
 	mustSQL(t, path, readFile(t, "testdata/v1.sql"))
 	mustSQL(t, path, v1Data)
 	for i := 1; i < v; i++ {
 		mustSQL(t, path, ".bail on\n"+script(t, fmt.Sprintf("migrations/%d_to_%d.sql", i, i+1)))
+		if i+1 == 5 {
+			mustSQL(t, path, "INSERT INTO client (ip) VALUES ('192.0.2.1');")
+		}
 	}
 }
 

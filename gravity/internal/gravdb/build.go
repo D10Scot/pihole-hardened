@@ -25,12 +25,20 @@ type Restore struct {
 	Time   time.Time
 }
 
-// orphans deletes the group rows of entries that are gone, so that upstream's copy script has nothing to delete from
-// the live file. Rows whose group is missing stay: without them the entry would apply to every client.
-const orphans = `BEGIN IMMEDIATE;
+// repairs readies an upgraded database for upstream's scripts.
+//
+// It deletes the group rows of entries that are gone, so that the copy script has nothing to delete from the live
+// file. Rows whose group is missing stay: without them the entry would apply to every client.
+//
+// It also fills the client dates that upstream's migration to version 11 leaves empty. The copy script replaces them
+// with defaults, but the resync script does not, so every swap would fail on them. Nothing is written if all is well.
+const repairs = `BEGIN IMMEDIATE;
 DELETE FROM domainlist_by_group WHERE domainlist_id NOT IN (SELECT id FROM domainlist);
 DELETE FROM adlist_by_group WHERE adlist_id NOT IN (SELECT id FROM adlist);
 DELETE FROM client_by_group WHERE client_id NOT IN (SELECT id FROM client);
+UPDATE client SET date_added = coalesce(date_added, cast(strftime('%s', 'now') as int)),
+  date_modified = coalesce(date_modified, cast(strftime('%s', 'now') as int))
+  WHERE date_added IS NULL OR date_modified IS NULL;
 COMMIT;
 `
 
@@ -67,9 +75,9 @@ func (u *Update) prepareLive(ctx context.Context) error {
 	d := u.db
 	err := d.migrate(ctx, u.lock, d.Path())
 	if err == nil {
-		err = d.script(ctx, u.lock, d.Path(), orphans)
+		err = d.script(ctx, u.lock, d.Path(), repairs)
 		if err != nil {
-			err = fmt.Errorf("removing orphaned group assignments: %w", err)
+			err = fmt.Errorf("repairing the database: %w", err)
 		}
 	}
 	if err != nil && !u.damagedBy(err) {
@@ -209,6 +217,9 @@ func (u *Update) restoreFrom(ctx context.Context, n int) (bool, error) {
 		return false, abortOnly(err)
 	}
 	if err := d.migrate(ctx, u.lock, private); err != nil {
+		return false, abortOnly(err)
+	}
+	if err := d.script(ctx, u.lock, private, repairs); err != nil {
 		return false, abortOnly(err)
 	}
 	err = u.fill(ctx, d.copyScript, private)

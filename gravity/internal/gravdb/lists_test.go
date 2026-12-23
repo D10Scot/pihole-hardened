@@ -127,6 +127,8 @@ func TestAbpAndAllowlists(t *testing.T) {
 
 func TestStatusIsSetBeforeParsing(t *testing.T) {
 	d, u, block, allow := twoLists(t)
+	// As after a run that found both lists changed: the parser would read this 1 if it ran before the new status.
+	mustSQL(t, d.tempPath(), "UPDATE adlist SET status = 1;")
 	if _, err := u.Parse(bg, block, listFile(t, "a.example\n"), StatusUnchanged, false); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +137,14 @@ func TestStatusIsSetBeforeParsing(t *testing.T) {
 	}
 	got := mustSQL(t, d.tempPath(), "SELECT status, date_updated, number FROM adlist ORDER BY id;")
 	if got != "2|111|1\n3|111|1" {
-		t.Errorf("got %q; date_updated moves only for an updated list", got)
+		t.Errorf("got %q; date_updated moves only for an updated list: was the status written after parsing?", got)
+	}
+	mustSQL(t, d.tempPath(), "UPDATE adlist SET status = 2;")
+	if _, err := u.Parse(bg, block, listFile(t, "a.example\n"), StatusUpdated, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustSQL(t, d.tempPath(), "SELECT date_updated > 111 FROM adlist WHERE id = 1;"); got != "1" {
+		t.Error("date_updated did not move for an updated list: was the status written after parsing?")
 	}
 	if err := u.Failed(bg, block); err != nil {
 		t.Fatal(err)

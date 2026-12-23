@@ -74,8 +74,8 @@ func TestCreateIsAtomic(t *testing.T) {
 				betweenSchemaAndRow = true
 			}
 			if present(d.Path()) {
-				if got := mustSQL(t, d.Path(), created); got != complete {
-					t.Errorf("a half-made gravity.db is visible:\n%s", got)
+				if got, _ := trySQL(d.Path(), created); got != complete {
+					t.Errorf("a half-made gravity.db is visible: %s", got)
 				}
 			}
 			if _, err := d.Create(bg, lockDB(t, d)); err != nil {
