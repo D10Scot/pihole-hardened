@@ -57,7 +57,7 @@ blocklist database. This file is the contract the code and its reviews are check
 
 **R08 Parse, then keep.** Download to a temporary file, parse it into the temporary database, and only then replace the cached copy.
 - Status as upstream: 1 updated, 2 unchanged, 3 failed and cached copy used, 4 failed with nothing cached (`number` and `invalid_domains` 0).
-- A body starting (after BOM and white space) with `<!doctype`, `<html`, `<head`, `<body` or `<?xml` is a failure. So is a body with no usable domain while a good copy exists. `Content-Type` is not used: real lists are served as `text/html`.
+- A body starting (after BOM and white space) with `<!doctype`, `<html`, `<head`, `<body`, `<meta`, `<script`, `<!--` or `<?xml` is a failure. So is a body with no usable domain while a good copy exists. `Content-Type` is not used: real lists are served as `text/html`.
 - The parser gets the constant `https://list` as its source argument, never the real address. For a list fetched from a private address it gets `file:list`, which stops FTL echoing rejected lines.
 - Before parsing, run `pihole-FTL gravity|antigravity checkList <file>`: the same parser without a database. It gives the number of usable names. A crash, non-zero exit or timeout makes that download failed; a cached copy that fails is treated as absent. A failure of `parseList` after that aborts the run (it runs without a journal).
 - `checkList` prints a line per rejected name, so its output is drained and only the counts are kept.
@@ -79,8 +79,8 @@ blocklist database. This file is the contract the code and its reviews are check
 
 **R11 Leave no mess.** After success remove cache files of lists that are no longer enabled, and unfinished files. After failure remove only unfinished files.
 
-**R12 Output.** Children's output is read through a limit (64 KiB per child, 200 characters per line, printable text only). The text `Done.` is removed from everything that is not ours, addresses included, because the web page takes it as success. `  [✓] Done.` is written once, in one write, last, only on success. URL user info and query strings are never printed. For private targets every fetch error prints the same generic text.
-- Test `TestNoFakeSuccess`, `TestCredentialsNeverPrinted`, `TestPrivateErrorsAreUniform`. Break: print the raw address.
+**R12 Output.** Children's output is read through a limit (64 KiB per child, 200 characters per line, printable text only). The text `Done.` is removed from everything that is not ours, addresses included, because the web page takes it as success. `  [✓] Done.` is written once, in one write, last, only on success. URL user info and query strings are never printed. For private targets every fetch error prints the same generic text. Go's global logger is silenced: `net/http` prints a server's bytes through it when the server speaks first (seen), and FTL sends stderr to the web page.
+- Test `TestNoFakeSuccess`, `TestServerSpeaksFirst`, `TestCredentialsNeverPrinted`, `TestPrivateErrorsAreUniform`. Break: print the raw address.
 
 **R13 Space and size.** `SQLITE_TMPDIR` is a directory on the volume (`/tmp` is too small to index 3 million domains; seen). Reserve 100 MiB: checked before each list, every 8 MiB while downloading, and before indexing with twice the temporary database on top (peaks of 1.65 times were measured). At most 5 million names per list. A list that would take the indexed database above 1 GiB counts as failed and the run continues; the estimate before parsing is twice (file bytes + 12 per name). Creating a new database (R20) is exempt from the reserve, because it needs only a few hundred kilobytes.
 - Test `TestOversizedListFailsOnlyThatList`, `TestReserveStopsDownload`, `TestCreateOnSmallVolume` (16 MB). Break: check only at the start.
@@ -101,7 +101,7 @@ blocklist database. This file is the contract the code and its reviews are check
 
 **R33 Redirects.** At most 5, handled by our own loop. Never `https` to `http`. No `Referer`. Credentials from the URL are sent only to the same scheme, host and port.
 
-**R34 Limits.** 64 MiB on the wire, 128 MiB unpacked, 1 MiB per line, 64 KiB of headers, 10 s to connect, 30 s to headers, 5 min per list. Gzip is requested and unpacked by us, so both sizes are counted. Only status 200 and, for a conditional request, 304 are accepted.
+**R34 Limits.** 64 MiB on the wire, 128 MiB unpacked, 1 MiB per line, 64 KiB of headers, 10 s to connect per hop, shared between the host's addresses, 30 s to headers, 5 min per list. Gzip is requested and unpacked by us, so both sizes are counted. Only status 200 and, for a conditional request, 304 are accepted.
 - Tests: compression bomb, endless body, slow body, huge headers, 206, 304 without a request for it, truncated body.
 
 **R35 Cache.** `listsCache/list.<id>.domains` and `list.<id>.json` (SHA-256 of the address, ETag, Last-Modified, SHA-256 of the content). Used only if both hashes match, because an import can give an id to another address. `--force` ignores ETag and Last-Modified but keeps the copy as a fallback.
@@ -135,7 +135,7 @@ blocklist database. This file is the contract the code and its reviews are check
 - **Protected:** DNS answers, the user's lists and settings, the query history on the same volume, the admin session, the LAN.
 - **Hostile list or list host:** R08, R12, R13, R30 to R35. Left over: it can block or unblock names of its choice, and FTL's C parser reads its text with FTL's rights.
 - **Network attacker:** R31, R33. Left over: hosts the operator allowed over plain HTTP.
-- **Web admin, stolen session or imported configuration:** R07, R12, R32. No shell, no SQL built from input: only checked integers and fixed paths. Left over: they can make the container request LAN addresses, a public name may point to a LAN address, and names parsed from a LAN reply can be searched through the API.
+- **Web admin, stolen session or imported configuration:** R07, R12, R32. No shell, no SQL built from input: only checked integers and fixed paths. Left over: they can make the container request LAN addresses, a public name may point to a LAN address, names parsed from a LAN reply can be searched through the API, and timing still tells an open LAN port from a closed or filtered one. A LAN device's global IPv6 address counts as public.
 - **Parser exploit in the scheduler container:** it shares the volume, so `pihole.toml`, `cli_pw` and the TLS key are in reach. The second container limits crashes and memory, not access.
 - **Someone who can write to the volume** already has the updater's rights. SQL in a hostile database cannot use the shell's file functions (seen for `writefile` and `edit`).
 - **Supply chain:** pinned commits, no Go modules, tests run without network. The build checks the SHA-256 of `gravity.sh` and `gravity-db.sh`, so a core update fails until someone compares the port again.
