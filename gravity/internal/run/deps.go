@@ -34,6 +34,8 @@ type Rebuild interface {
 	Recreated() bool
 	Lists(context.Context) (gravdb.ListSet, error)
 	// CheckList also holds the file against the size limit, less what is reserved for other lists.
+	// Numbers is how many names the old database had from each list, where it says.
+	Numbers(context.Context) (map[int32]int, error)
 	CheckList(ctx context.Context, l gravdb.List, file string, reserved int64) (gravdb.Counts, error)
 	Parse(context.Context, gravdb.List, string, gravdb.Status, bool) (string, error)
 	Failed(context.Context, gravdb.List) error
@@ -47,7 +49,7 @@ type Rebuild interface {
 type Cache interface {
 	Load(id int64, address string) (cache.Entry, error)
 	NewTemp(id int64) (*os.File, error)
-	Store(id int64, address, tempPath, etag, lastModified string) error
+	Store(id int64, address, tempPath, etag, lastModified string, names int) error
 	Prune(enabled map[int64]string) error
 	RemoveUnfinished() error
 }

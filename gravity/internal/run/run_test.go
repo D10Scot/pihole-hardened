@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -34,6 +35,8 @@ type world struct {
 	fresh   bool
 	// budget, if set, is a size limit shared by all lists, and used what the parsed ones took of it.
 	budget, used int64
+	numbers      map[int32]int
+	stored       map[int64]int
 	// slow is a content whose check does not end before its context does.
 	slow string
 	// Errors by step name: "build", "lists", "finish", "swap", "parse 1", "failed 1", "store 1", "newtemp 1".
@@ -53,7 +56,7 @@ type world struct {
 
 func newWorld(t *testing.T, addresses ...string) *world {
 	w := &world{t: t, dir: t.TempDir(), errs: map[string]error{}, bodies: map[string]string{},
-		fetchErrs: map[string]error{}, results: map[string]fetch.Result{}, cached: map[int64]cache.Entry{}}
+		fetchErrs: map[string]error{}, results: map[string]fetch.Result{}, cached: map[int64]cache.Entry{}, stored: map[int64]int{}}
 	for i, a := range addresses {
 		w.set.Lists = append(w.set.Lists, gravdb.List{ID: int32(i + 1), Address: a})
 		w.bodies[a] = fmt.Sprintf("new%d.example\n", i+1)
@@ -91,12 +94,13 @@ func (w *world) CheckSpace(uint64) error {
 	}
 	return nil
 }
-func (w *world) Skipped() []gravdb.SkippedBackup { return w.skipped }
-func (w *world) Recreated() bool                 { return w.fresh }
-func (w *world) Build(context.Context) error     { return w.did("build") }
-func (w *world) Restored() *gravdb.Restore       { return w.restore }
-func (w *world) Finish(context.Context) error    { return w.did("finish") }
-func (w *world) Discard(context.Context) error   { return w.did("discard") }
+func (w *world) Numbers(context.Context) (map[int32]int, error) { return w.numbers, nil }
+func (w *world) Skipped() []gravdb.SkippedBackup                { return w.skipped }
+func (w *world) Recreated() bool                                { return w.fresh }
+func (w *world) Build(context.Context) error                    { return w.did("build") }
+func (w *world) Restored() *gravdb.Restore                      { return w.restore }
+func (w *world) Finish(context.Context) error                   { return w.did("finish") }
+func (w *world) Discard(context.Context) error                  { return w.did("discard") }
 func (w *world) Lists(context.Context) (gravdb.ListSet, error) {
 	return w.set, w.did("lists")
 }
@@ -154,8 +158,9 @@ func (w *world) NewTemp(id int64) (*os.File, error) {
 	}
 	return os.CreateTemp(w.dir, "temp")
 }
-func (w *world) Store(id int64, _, _, _, _ string) error {
+func (w *world) Store(id int64, _, _, _, _ string, names int) error {
 	_ = w.did("store %d", id)
+	w.stored[id] = names
 	return w.errs[fmt.Sprintf("store %d", id)]
 }
 func (w *world) Prune(enabled map[int64]string) error { return w.did("prune %v", enabled) }
@@ -451,6 +456,75 @@ func TestNewHugeListFailsAlone(t *testing.T) {
 	w.index("failed 1")
 	w.index("parse 2 ")
 	w.index("parse 3 ")
+}
+
+// listed gives list id a copy with a recorded count, or none if names is negative.
+func (w *world) listed(id int64, content string, names int) {
+	w.copyOf(id, content, "h")
+	e := w.cached[id]
+	e.Names, e.Counted = max(names, 0), names >= 0
+	w.cached[id] = e
+}
+
+// Room for a later list goes by what the parser accepted from its copy, not by what else the file holds. A copy too
+// large for the database fails alone.
+func TestPaddedCopyDoesNotPushOthersOut(t *testing.T) {
+	const small = "a.example\n"
+	padding := "b.example\n" + strings.Repeat("# rejected words and more words\n<junk> <junk> <junk>\n", 500)
+	for name, arrange := range map[string]func(*world){
+		"recorded count": func(w *world) { w.listed(2, padding, 1) },
+		"old database's number": func(w *world) {
+			w.listed(2, padding, -1)
+			w.numbers = map[int32]int{2: 1}
+		},
+	} {
+		w := newWorld(t, "a:1", "b:2")
+		w.bodies["a:1"] = small
+		w.results["b:2"] = fetch.Result{Status: fetch.NotModified}
+		arrange(w)
+		// What list 1 needs, and the room a single name of list 2 may take.
+		w.budget = gravdb.Estimate(int64(len(small)), 1) + gravdb.Estimate(bytesPerListedName, 1)
+		report, err := w.update()
+		if err != nil || report.Downloaded != 1 || report.Unused != 1 {
+			t.Errorf("%s: %+v, %v\n%s", name, report, err, w.out.String())
+		}
+		w.index("parse 1 ")
+		w.index("failed 2")
+	}
+}
+
+// Whatever is reserved, and however wrongly, it costs no list its own good copy.
+func TestReservationNeverDropsACopy(t *testing.T) {
+	const old = "old.example\n"
+	paths := map[string]func(*world, string){
+		"unchanged":       func(w *world, a string) { w.results[a] = fetch.Result{Status: fetch.NotModified} },
+		"failed download": func(w *world, a string) { w.fetchErrs[a] = errors.New("no") },
+		"too large reply": func(w *world, a string) { w.bodies[a] = strings.Repeat("x.example\n", 100) },
+	}
+	for name, arrange := range paths {
+		w := newWorld(t, "a:1", "b:2", "c:3")
+		for id, address := range []string{"a:1", "b:2", "c:3"} {
+			// An absurd record: each copy claims the most names there can be.
+			w.listed(int64(id+1), old, math.MaxInt)
+			arrange(w, address)
+		}
+		w.budget = 3 * gravdb.Estimate(int64(len(old)), 1)
+		report, err := w.update()
+		if err != nil || report.Failed != 0 || report.Unused != 0 {
+			t.Errorf("%s: %+v, %v\n%s", name, report, err, w.out.String())
+		}
+		for id := 1; id <= 3; id++ {
+			w.index(fmt.Sprintf("parse %d ", id))
+		}
+	}
+}
+
+func TestAcceptedNamesAreRecorded(t *testing.T) {
+	w := newWorld(t, "a:1")
+	w.bodies["a:1"] = "a.example\nb.example\n"
+	if _, err := w.update(); err != nil || w.stored[1] != 2 {
+		t.Errorf("recorded %d, %v", w.stored[1], err)
+	}
 }
 
 func TestUnusedCopiesAreCounted(t *testing.T) {

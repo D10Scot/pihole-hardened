@@ -233,6 +233,8 @@ func TestSchedulerHealth(t *testing.T) {
 		"just started":                      {func(*health) {}, true},
 		"started two hours ago, no success": {func(h *health) { h.Started -= 7200 }, false},
 		"success seven days ago":            {func(h *health) { h.Started -= 30 * 86400; h.LastSuccess = now.Add(-7 * 24 * time.Hour).Unix() }, true},
+		"success in the future":             {func(h *health) { h.Started -= 30 * 86400; h.LastSuccess = now.Add(24 * time.Hour).Unix() }, false},
+		"started in the future":             {func(h *health) { h.Started += 7200 }, false},
 		"success nine days ago":             {func(h *health) { h.Started -= 30 * 86400; h.LastSuccess = now.Add(-9 * 24 * time.Hour).Unix() }, false},
 		// The PID is 1 in every start of the container, the start time of the process is not.
 		"left by an earlier start": {func(h *health) { h.PIDStart = "1" }, false},

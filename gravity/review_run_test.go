@@ -54,9 +54,18 @@ func TestSchedulerTrustsOnlyARealSuccess(t *testing.T) {
 			f.lists(listRow{id: 1, path: "/l"})
 			f.mustUpdate()
 			c.spoil(f)
+			// No attempt succeeds, so the state file keeps what the scheduler made of the database at its start.
+			f.serve("/l", nil)
 			p := f.command(testConfig{}, "scheduler").start(t)
 			defer func() { _ = p.cmd.Process.Kill(); _ = p.cmd.Wait() }()
 			until(t, "the scheduler's state", 30*time.Second, func() bool { return exists(f.a.healthPath()) })
+			content, err := readSmall(f.a.healthPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if counted := strings.Contains(content, "last_success"); counted == c.updates {
+				t.Errorf("the start counts a success: %v, want %v: %s", counted, !c.updates, content)
+			}
 			if c.updates {
 				until(t, "an update at start", 10*time.Second, func() bool { return strings.Contains(p.text(), "Neutrino") })
 				return

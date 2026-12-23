@@ -76,8 +76,14 @@ func TestSlowParserFailsOnlyThatList(t *testing.T) {
 	f.body("/l", "sleepme.example\n")
 	f.body("/m", "good.example\n")
 	f.lists(listRow{id: 1, path: "/l"}, listRow{id: 2, path: "/m"})
-	f.a.ftl = scriptFTL(t, `[ "$2" = checkList ] && grep -q sleepme "$3" && exec sleep 20`)
+	f.a.ftl = scriptFTL(t, `[ "$2" = checkList ] && grep -q sleepme "$3" && exec sleep 60`)
 	f.a.timing.check = 2 * time.Second
+	began := time.Now()
+	defer func() {
+		if took := time.Since(began); took > 40*time.Second {
+			t.Errorf("took %s: the check's own limit did not end the parser", took)
+		}
+	}()
 	if report := f.mustUpdate(); report.Failed != 1 || report.Downloaded != 1 {
 		t.Errorf("report %+v\n%s", report, f.out)
 	}

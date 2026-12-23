@@ -37,7 +37,7 @@ func store(t *testing.T, c *Cache, id int64, address, data string) {
 	}
 	f.WriteString(data)
 	f.Close()
-	if err := c.Store(id, address, f.Name(), `"v1"`, "then"); err != nil {
+	if err := c.Store(id, address, f.Name(), `"v1"`, "then", 7); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -107,7 +107,7 @@ func TestStoreWritesBothFilesBeforeRenaming(t *testing.T) {
 			}
 			return nil
 		}
-		if err := c.Store(1, addressA, f.Name(), "", ""); !errors.Is(err, syscall.EIO) {
+		if err := c.Store(1, addressA, f.Name(), "", "", 7); !errors.Is(err, syscall.EIO) {
 			t.Fatalf("sync %d failing: %v", failing, err)
 		}
 		if e, err := c.Load(1, addressA); err != nil || read(t, e.Path) != "old.example\n" {
@@ -127,7 +127,7 @@ func TestStoreSucceedsWhenUpstreamsFileStays(t *testing.T) {
 	f, _ := c.NewTemp(1)
 	f.WriteString("new.example\n")
 	f.Close()
-	if err := c.Store(1, addressA, f.Name(), "", ""); err != nil {
+	if err := c.Store(1, addressA, f.Name(), "", "", 7); err != nil {
 		t.Errorf("the list was stored, yet failing to remove upstream's file reported: %v", err)
 	}
 	if e, err := c.Load(1, addressA); err != nil || e.Imported || read(t, e.Path) != "new.example\n" {
@@ -195,7 +195,7 @@ func TestStoreRefusesLinks(t *testing.T) {
 	real := put(t, c, "elsewhere", "secret")
 	link := filepath.Join(c.dir, "link")
 	os.Symlink(real, link)
-	if err := c.Store(1, addressA, link, "", ""); err == nil {
+	if err := c.Store(1, addressA, link, "", "", 7); err == nil {
 		t.Error("stored through a symbolic link")
 	}
 }
@@ -209,7 +209,7 @@ func TestIDRange(t *testing.T) {
 		if f, err := c.NewTemp(id); err == nil {
 			t.Errorf("NewTemp(%d) made %s", id, f.Name())
 		}
-		if err := c.Store(id, addressA, "x", "", ""); !errors.Is(err, errID) {
+		if err := c.Store(id, addressA, "x", "", "", 7); !errors.Is(err, errID) {
 			t.Errorf("Store(%d): %v", id, err)
 		}
 	}
@@ -355,4 +355,47 @@ func FuzzUpstreamName(f *testing.F) {
 			t.Fatalf("%q gave %q", address, name)
 		}
 	})
+}
+
+// The count recorded with a copy comes back with it, and a damaged one costs the count only, not the copy.
+func TestRecordedNameCount(t *testing.T) {
+	c, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := func() {
+		f, err := c.NewTemp(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString("a.example\n")
+		f.Close()
+		if err := c.Store(1, addressA, f.Name(), "", "", 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store()
+	if e, err := c.Load(1, addressA); err != nil || !e.Counted || e.Names != 7 {
+		t.Fatalf("%+v, %v", e, err)
+	}
+	for _, damaged := range []string{`"seven"`, `-1`, `1e99`, `7.5`, `{}`, `null`} {
+		store()
+		meta, err := os.ReadFile(c.metaPath(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := strings.Replace(string(meta), `"names":7`, `"names":`+damaged, 1)
+		if changed == string(meta) {
+			t.Fatalf("no count in %s", meta)
+		}
+		if err := os.Chmod(c.metaPath(1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(c.metaPath(1), []byte(changed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if e, err := c.Load(1, addressA); err != nil || e.Counted {
+			t.Errorf("count %s: %+v, %v", damaged, e, err)
+		}
+	}
 }

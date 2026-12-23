@@ -18,7 +18,7 @@ import (
 func (u *update) lists(ctx context.Context, set gravdb.ListSet) error {
 	downloads, cancel := limited(ctx, u.cfg.DownloadLimit)
 	defer cancel()
-	reserved := u.reservations(set.Lists)
+	reserved := u.reservations(ctx, set.Lists)
 	for i, l := range set.Lists {
 		u.reserved = reserved[i]
 		if err := ctx.Err(); err != nil {
@@ -125,10 +125,10 @@ type checked struct {
 
 // check runs the parser over a file without the database. A file that fails is not used; only the run being stopped
 // is an error.
-func (u *update) check(ctx context.Context, l gravdb.List, file string) (checked, error) {
+func (u *update) check(ctx context.Context, l gravdb.List, file string, reserved int64) (checked, error) {
 	limit, cancel := limited(ctx, u.cfg.CheckLimit)
 	defer cancel()
-	counts, err := u.rebuild.CheckList(limit, l, file, u.reserved)
+	counts, err := u.rebuild.CheckList(limit, l, file, reserved)
 	// Only the run's own end stops the run; a check that used up its time fails the list.
 	if ctx.Err() != nil {
 		return checked{}, fmt.Errorf("the run was stopped: %w", ctx.Err())
@@ -147,12 +147,13 @@ var errCopyFailsParser = errors.New("the parser failed twice on the cached copy 
 // checkCopy checks a cached copy before it is used, and reports whether it can be. It passed this check when it was
 // stored, so a parser that fails on it now is likely to be a passing fault, such as a lack of memory, and is tried once
 // more. A second failure removes the copy and ends the run: going on would drop the list's domains, and keeping the
-// copy would stop every later run here. Any other failure leaves the copy alone.
+// copy would stop every later run here. Any other failure leaves the copy alone. A copy only has to fit beside what is in
+// the database already: the room kept for other lists is never taken from it.
 func (u *update) checkCopy(ctx context.Context, l gravdb.List, file string) (gravdb.Counts, bool, error) {
-	c, err := u.check(ctx, l, file)
+	c, err := u.check(ctx, l, file, 0)
 	if err == nil && c.crashed {
 		u.out.Line("  [i] Checking the cached copy once more")
-		c, err = u.check(ctx, l, file)
+		c, err = u.check(ctx, l, file, 0)
 	}
 	if err != nil || !c.crashed {
 		return c.counts, err == nil && c.failed == nil, err
@@ -175,7 +176,7 @@ func (u *update) keepCopy(ctx context.Context, l gravdb.List) error {
 // modified is a new body: check it, parse it into the new database, and only then let it replace the copy.
 func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file string, res fetch.Result) error {
 	u.out.Line("  [✓] Status: Retrieval successful")
-	fresh, err := u.check(ctx, l, file)
+	fresh, err := u.check(ctx, l, file, u.reserved)
 	if err != nil {
 		return err
 	}
@@ -205,10 +206,11 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 		u.out.Line("  [i] List has been updated")
 	}
 	u.report.Downloaded++
+	names := fresh.counts.Names()
 	if err := u.parse(ctx, l, file, status, res.Private); err != nil {
 		return err
 	}
-	if err := u.cache.Store(int64(l.ID), l.Address, file, res.ETag, res.LastModified); err != nil {
+	if err := u.cache.Store(int64(l.ID), l.Address, file, res.ETag, res.LastModified, names); err != nil {
 		u.out.Line("  [i] Warning: could not keep a copy of the list: %v", err)
 	}
 	return nil
