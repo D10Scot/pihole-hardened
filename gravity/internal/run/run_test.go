@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strings"
@@ -466,8 +467,7 @@ func (w *world) listed(id int64, content string, names int) {
 	w.cached[id] = e
 }
 
-// Room for a later list goes by what the parser accepted from its copy, not by what else the file holds. A copy too
-// large for the database fails alone.
+// Room for a later list goes by what the parser accepted from its copy, not by what else the file holds.
 func TestPaddedCopyDoesNotPushOthersOut(t *testing.T) {
 	const small = "a.example\n"
 	padding := "b.example\n" + strings.Repeat("# rejected words and more words\n<junk> <junk> <junk>\n", 500)
@@ -483,13 +483,11 @@ func TestPaddedCopyDoesNotPushOthersOut(t *testing.T) {
 		w.results["b:2"] = fetch.Result{Status: fetch.NotModified}
 		arrange(w)
 		// What list 1 needs, and the room a single name of list 2 may take.
-		w.budget = gravdb.Estimate(int64(len(small)), 1) + gravdb.Estimate(bytesPerListedName, 1)
+		w.budget = gravdb.Estimate(int64(len(small)), 1) + gravdb.Estimate(1<<30, 1)
 		report, err := w.update()
-		if err != nil || report.Downloaded != 1 || report.Unused != 1 {
+		if err != nil || report.Downloaded != 2 || report.Cached != 0 {
 			t.Errorf("%s: %+v, %v\n%s", name, report, err, w.out.String())
 		}
-		w.index("parse 1 ")
-		w.index("failed 2")
 	}
 }
 
@@ -516,6 +514,92 @@ func TestReservationNeverDropsACopy(t *testing.T) {
 		for id := 1; id <= 3; id++ {
 			w.index(fmt.Sprintf("parse %d ", id))
 		}
+	}
+}
+
+// For any lists that fitted in the run before, whatever one of them brings now, no other loses its domains: every list
+// is still parsed, with what it brought or from its copy.
+func TestNoListCostsAnotherItsDomains(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	list := func(names int) string {
+		var b strings.Builder
+		for i := range names {
+			fmt.Fprintf(&b, "0.0.0.0 %s%d.example\n", strings.Repeat("x", random.IntN(200)), i)
+		}
+		if random.IntN(2) == 0 {
+			b.WriteString("# " + strings.Repeat("comment ", random.IntN(2000)) + "\n")
+		}
+		if random.IntN(3) == 0 {
+			// Rejected words, in a line longer than common readers take.
+			b.WriteString(strings.Repeat("<junk> ", random.IntN(100)) + strings.Repeat("z", 70_000) + "\n")
+		}
+		return b.String()
+	}
+	for round := range 150 {
+		lists := 1 + random.IntN(5)
+		var addresses []string
+		for i := range lists {
+			addresses = append(addresses, fmt.Sprintf("l:%d", i+1))
+		}
+		w := newWorld(t, addresses...)
+		w.numbers = map[int32]int{}
+		old := make([]string, lists)
+		for i := range old {
+			names := 1 + random.IntN(30)
+			old[i] = list(names)
+			// What the run before needed at the most: each list taking all it was estimated at.
+			w.budget += gravdb.Estimate(int64(len(old[i])), names)
+			recorded := names
+			switch random.IntN(3) {
+			case 1:
+				recorded, w.numbers[int32(i+1)] = -1, names
+			case 2:
+				recorded = -1
+			}
+			w.listed(int64(i+1), old[i], recorded)
+		}
+		changed := random.IntN(lists)
+		for i, address := range addresses {
+			switch {
+			case i == changed:
+				w.bodies[address] = list(random.IntN(60))
+			case random.IntN(3) == 0:
+				w.results[address] = fetch.Result{Status: fetch.NotModified}
+			case random.IntN(2) == 0:
+				w.fetchErrs[address] = errors.New("no")
+			default:
+				w.bodies[address] = old[i]
+			}
+		}
+		report, err := w.update()
+		if err != nil || report.Failed != 0 {
+			t.Fatalf("round %d, list %d of %d changed: %+v, %v\n%s", round, changed+1, lists, report, err, w.out.String())
+		}
+		for i := range lists {
+			if i != changed && !slices.ContainsFunc(w.matching(fmt.Sprintf("parse %d ", i+1)), func(call string) bool {
+				return strings.HasSuffix(call, fmt.Sprintf("%q", old[i]))
+			}) {
+				t.Fatalf("round %d: list %d lost its domains when list %d changed", round, i+1, changed+1)
+			}
+		}
+	}
+}
+
+// The count of a copy that says nothing of itself and cannot be read through is the most there can be.
+func TestUnreadableCountIsTheMost(t *testing.T) {
+	dir := t.TempDir() // a directory opens and cannot be read
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := estimate(cache.Entry{Path: dir}, 0), gravdb.Estimate(info.Size(), gravdb.MaxNames); got != want {
+		t.Errorf("unreadable: %d, want %d", got, want)
+	}
+	if got := estimate(cache.Entry{Path: dir + "/none"}, 0); got != 0 {
+		t.Errorf("missing: %d, want 0", got)
+	}
+	if got, want := estimate(cache.Entry{Path: dir, Names: math.MaxInt, Counted: true}, 0), gravdb.Estimate(info.Size(), gravdb.MaxNames); got != want {
+		t.Errorf("an absurd count: %d, want %d", got, want)
 	}
 }
 

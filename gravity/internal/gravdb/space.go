@@ -39,9 +39,17 @@ func (d *DB) CheckSpace(extra uint64) error {
 	return nil
 }
 
-// Estimate is how much a list of this size is taken to add to the indexed database. Indexing about doubles what a
-// list adds.
-func Estimate(listBytes int64, names int) int64 { return 2 * (listBytes + bytesPerName*int64(names)) }
+// longestName is the longest entry the parser stores, plus a separator: an ABP exception, "@@||" and "^" around a name
+// of 255 bytes.
+const longestName = 4 + 255 + 1 + 1
+
+// Estimate is what a list with this file size and this many accepted names costs of the limit on the database: twice
+// its text and rows, for indexing doubles them. Text that no name accounts for is not stored and does not count. Every
+// check and every reservation goes by this, so that what was reserved for is then accepted.
+func Estimate(listBytes int64, names int) int64 {
+	n := int64(min(names, MaxNames))
+	return 2 * (min(listBytes, longestName*n) + bytesPerName*n)
+}
 
 // fits estimates the indexed database after adding a list, which doubles what is there already too. reserved is what
 // has to stay free of it for lists still to come.

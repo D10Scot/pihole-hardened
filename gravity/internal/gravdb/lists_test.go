@@ -248,8 +248,9 @@ func TestSizeEstimate(t *testing.T) {
 		names          int
 		want           error
 	}{
-		{0, g / 2, 0, nil}, {0, g/2 + 1, 0, ErrDatabaseTooLarge}, {g / 4, g / 4, 0, nil},
-		{g / 4, g / 4, 1, ErrDatabaseTooLarge}, {0, 0, MaxNames, nil}, {0, 0, MaxNames + 1, ErrTooManyNames},
+		// Bytes that no name accounts for cost nothing; 2^20 names of up to 261 bytes and their rows.
+		{0, g, 0, nil}, {g / 2, g, 0, nil}, {g/2 - 273<<20, g, 1 << 20, nil}, {g/2 - 273<<20 + 1, g, 1 << 20, ErrDatabaseTooLarge},
+		{g / 4, g/4 - 12<<20, 1 << 20, nil}, {g / 4, g/4 - 12<<20 + 1, 1 << 20, ErrDatabaseTooLarge}, {0, 0, MaxNames, nil}, {0, 0, MaxNames + 1, ErrTooManyNames},
 	} {
 		if err := fits(c.database, c.list, c.names, 0); !errors.Is(err, c.want) {
 			t.Errorf("fits(%d, %d, %d) = %v, want %v", c.database, c.list, c.names, err, c.want)
