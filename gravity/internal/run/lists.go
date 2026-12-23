@@ -204,26 +204,13 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 		discard(file)
 		return u.fallBack(ctx, l, have)
 	}
-	// An empty reply must not push out a copy that still has names.
-	if fresh.counts.Names() == 0 && have.ok {
-		// It is not needed either way, and its size must not leave the copy without space.
+	// A reply without a name is a failed download: it never takes a copy's place, and without a copy the list has
+	// nothing.
+	if fresh.counts.Names() == 0 {
+		// Not needed, and its size must not leave the copy without space.
 		discard(file)
-		old, ok, err := u.checkCopy(ctx, l, have.Path)
-		if err != nil {
-			return err
-		}
-		// Going on with the empty reply would put it in the copy's place.
-		if !ok {
-			return u.keepCopy(ctx, l)
-		}
-		if old.Names() > 0 {
-			u.out.Line("  [i] Received a list without any domain")
-			return u.useCopy(ctx, l, have.Path)
-		}
-		// Neither has a name, so the copy stands for both.
-		status := u.compare(have, res)
-		u.report.Downloaded++
-		return u.parseCopy(ctx, l, have.Path, status)
+		u.out.Line("  [i] Received a list without any domain")
+		return u.fallBack(ctx, l, have)
 	}
 	status := u.compare(have, res)
 	u.report.Downloaded++

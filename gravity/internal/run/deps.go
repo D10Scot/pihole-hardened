@@ -41,6 +41,8 @@ type Rebuild interface {
 	Failed(context.Context, gravdb.List) error
 	Finish(context.Context) error
 	Totals(context.Context) (gravdb.Totals, error)
+	// KeepBackups makes Swap leave the backups as they are.
+	KeepBackups()
 	Swap(context.Context) (gravdb.SwapResult, error)
 	Discard(context.Context) error
 }
@@ -86,6 +88,7 @@ func (g gravity) Recover(ctx context.Context, l Lock) (Rebuild, error) {
 
 type rebuild struct{ *gravdb.Update }
 
+func (r rebuild) KeepBackups()                    { r.Update.KeepBackups = true }
 func (r rebuild) Restored() *gravdb.Restore       { return r.Update.Restored }
 func (r rebuild) Skipped() []gravdb.SkippedBackup { return r.Update.Skipped }
 func (r rebuild) Recreated() bool                 { return r.Update.Recreated }

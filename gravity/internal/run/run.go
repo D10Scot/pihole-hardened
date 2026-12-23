@@ -214,6 +214,10 @@ func (u *update) swap(ctx context.Context) error {
 		u.cfg.Swapping(true)
 		defer u.cfg.Swapping(false)
 	}
+	// A run in which no list's server gave anything says nothing new worth a backup.
+	if u.report.NothingDownloaded() {
+		u.rebuild.KeepBackups()
+	}
 	result, err := u.rebuild.Swap(ctx)
 	if err != nil {
 		return err

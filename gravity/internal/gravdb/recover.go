@@ -23,6 +23,9 @@ type Update struct {
 	Skipped []SkippedBackup
 	// Recreated is set when the live file was empty and no backup was usable, so a new database took its place.
 	Recreated bool
+	// KeepBackups, set before Swap, leaves the backups as they are: for a run that reached no list's server, so that
+	// hours of retries without a network do not replace every backup.
+	KeepBackups bool
 
 	built, finished bool
 	// bare is the size of the new database before any list, which is also that of its backup.

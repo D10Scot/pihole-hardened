@@ -108,6 +108,7 @@ func (w *world) Lists(context.Context) (gravdb.ListSet, error) {
 func (w *world) Totals(context.Context) (gravdb.Totals, error) {
 	return gravdb.Totals{Blocked: 7, Allowed: 2}, w.did("totals")
 }
+func (w *world) KeepBackups() { _ = w.did("keep-backups") }
 func (w *world) Swap(context.Context) (gravdb.SwapResult, error) {
 	// As a restore does: the file is moved, and so named, only here.
 	if w.moves != "" {
@@ -926,5 +927,55 @@ func TestCopyFailureSaysBlockingGoesOn(t *testing.T) {
 	}
 	if got := w.matching("swap"); len(got) != 0 {
 		t.Errorf("swapped: %q", got)
+	}
+}
+
+// TestEmptyReplyWithoutACopyFails: upstream's status 4, and nothing is kept of the reply.
+func TestEmptyReplyWithoutACopyFails(t *testing.T) {
+	for name, body := range map[string]string{"no bytes": "", "comments only": "# nothing here today\n"} {
+		w := newWorld(t, "a:1")
+		w.bodies["a:1"] = body
+		report, err := w.update()
+		if err != nil || report.Downloaded != 0 || report.Failed != 1 || !report.NothingDownloaded() {
+			t.Errorf("%s: %+v, %v", name, report, err)
+		}
+		w.index("failed 1")
+		if got := append(w.matching("parse"), w.matching("store")...); len(got) != 0 {
+			t.Errorf("%s: %q", name, got)
+		}
+		if !strings.Contains(w.out.String(), "without any domain") {
+			t.Errorf("%s: the output does not say the list was empty:\n%s", name, w.out.String())
+		}
+	}
+}
+
+// The backups are left alone only by a run that reached no list's server while there were lists to reach.
+func TestBackupsAreRotatedAfterARunThatGotSomething(t *testing.T) {
+	for name, c := range map[string]struct {
+		lists   []string
+		arrange func(*world)
+		kept    bool
+	}{
+		"downloaded": {[]string{"a:1"}, func(*world) {}, false},
+		"unchanged": {[]string{"a:1"}, func(w *world) {
+			w.copyOf(1, "old.example\n", "h")
+			w.results["a:1"] = fetch.Result{Status: fetch.NotModified}
+		}, false},
+		"one of two":    {[]string{"a:1", "b:2"}, func(w *world) { w.fetchErrs["a:1"] = errors.New("no") }, false},
+		"no list":       {nil, func(*world) {}, false},
+		"nothing":       {[]string{"a:1"}, func(w *world) { w.fetchErrs["a:1"] = errors.New("no") }, true},
+		"only the copy": {[]string{"a:1"}, func(w *world) { w.copyOf(1, "old.example\n", "h"); w.fetchErrs["a:1"] = errors.New("no") }, true},
+	} {
+		w := newWorld(t, c.lists...)
+		c.arrange(w)
+		if _, err := w.update(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := len(w.matching("keep-backups")) == 1; got != c.kept {
+			t.Errorf("%s: backups kept %v, want %v", name, got, c.kept)
+		}
+		if c.kept && w.index("keep-backups") > w.index("swap") {
+			t.Errorf("%s: said after the swap", name)
+		}
 	}
 }

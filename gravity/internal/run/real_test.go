@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -581,5 +583,51 @@ func TestListGrowsUntilRefused(t *testing.T) {
 			t.Fatalf("list 1 with %d names: list 2 has %s of 2000: %+v, %v\n%s", n, v.names(2), report, err, v.out.String())
 		}
 		refused = report.Cached > 0
+	}
+}
+
+// backups is the content of every file in the backup directory.
+func (v *volume) backups() map[string]string {
+	v.t.Helper()
+	dir := filepath.Join(v.dir, "gravity_backups")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	found := map[string]string{}
+	for _, e := range entries {
+		content, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			v.t.Fatal(err)
+		}
+		found[e.Name()] = string(content)
+	}
+	return found
+}
+
+// TestOfflineRunsLeaveTheBackups (R10): hours of retries without a network must not replace the backups.
+func TestOfflineRunsLeaveTheBackups(t *testing.T) {
+	v := newVolume(t, "", 1)
+	v.servers.bodies["l:1"] = "a.example\n"
+	for _, comment := range []string{"first", "second"} {
+		v.sql("UPDATE adlist SET comment = '" + comment + "';")
+		if _, err := v.update(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := v.backups()
+	v.sql("UPDATE adlist SET comment = 'offline';")
+	v.servers.downloads["l:1"] = errors.New("no network")
+	for range 10 {
+		if _, err := v.update(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after := v.backups(); len(before) != 2 || !maps.Equal(before, after) {
+		t.Errorf("backups %v, want the two from before: %v", slices.Collect(maps.Keys(after)), slices.Collect(maps.Keys(before)))
+	}
+	delete(v.servers.downloads, "l:1")
+	if _, err := v.update(); err != nil || len(v.backups()) != 3 {
+		t.Errorf("after a run that downloaded: %d backups, %v", len(v.backups()), err)
 	}
 }

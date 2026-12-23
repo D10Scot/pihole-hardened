@@ -79,8 +79,11 @@ func (u *Update) Swap(ctx context.Context) (SwapResult, error) {
 		session.Close()
 	}
 	result.Held = time.Since(start)
-	if err := d.rotateBackups(); err != nil {
-		result.Warnings = append(result.Warnings, err)
+	// The staged copy that is not rotated in goes with the other unfinished files.
+	if !u.KeepBackups {
+		if err := d.rotateBackups(); err != nil {
+			result.Warnings = append(result.Warnings, err)
+		}
 	}
 	return result, nil
 }
