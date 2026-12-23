@@ -1,6 +1,6 @@
 package fetch
 
-var htmlMarkers = []string{"<!doctype", "<html", "<head", "<body", "<?xml"}
+var htmlMarkers = []string{"<!doctype", "<html", "<head", "<body", "<?xml", "<!--", "<script", "<meta"}
 
 const bom = "\xef\xbb\xbf"
 

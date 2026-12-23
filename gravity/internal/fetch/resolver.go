@@ -16,7 +16,7 @@ type Resolver interface {
 
 var errUpstreamForm = errors.New("the first DNS upstream is not in a supported form (address, address#port or name#port)")
 
-type upstreamResolver struct{ r *net.Resolver }
+type upstreamResolver struct{ r Resolver }
 
 // UpstreamResolver asks one server, written as in FTL's dns.upstreams. The
 // server is the operator's own setting, so no address policy applies to it;
