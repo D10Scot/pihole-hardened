@@ -167,25 +167,44 @@ Not covered here: a real Pi, SD cards, NFS, and the web pages in a browser (chec
 
 ## 8. Differences from the official image
 
-- Not supported: every `pihole` command except the update; `-g -r recover`, `-r recreate`, `-t`, `-u`, `-n`, `-a`; other values of `files.gravity` and `files.gravity_tmp`; `file:`, `ftp:`, `ftps:`, `sftp:`; proxy variables; DHCP-era `list.*` files outside `listsCache`.
-- Updates refuse to run as root.
-- Plain `http` lists need an opt-in. HTML replies, oversized lists and refused addresses count as failed downloads.
-- A run that would leave no blocked domain, although lists are enabled and there were some before, is refused.
-- A list that suddenly holds only comments keeps its last good copy (status 3). Upstream takes it as empty.
-- Limits: 1,000 enabled lists, 128 MiB and 5 million names per list, 1 GiB for the database, 5 redirects, 2 minutes per list from the button and 5 from the scheduler, 10 and 30 minutes per run. A redirect from `https` to `http` is refused.
-- List types other than 0 and 1 are skipped. Upstream treats every other type as an allowlist.
-- A backup is used only if the live database is damaged. Upstream uses one whenever copying the live database fails.
+Measured on 2026-12-23 against `pihole/pihole:2026.12.0` (core v6.7, FTL v6.9.1) with 22 lists and 1.73 million rows, and by reading the code. Apart from an HTML page and an empty file served as lists, both images wrote the same rows in the same order, the same schema and the same settings.
+
+**Which lists are accepted**
+- Plain `http` needs an opt-in. `file:`, `ftp:`, `ftps:`, `sftp:`, refused addresses, redirects from `https` to `http`, more than 5 redirects and answers other than 200 or 304 count as failed downloads.
+- An HTML or XML page is a failed download. Upstream reads names out of it.
+- A reply without a single usable name (empty, only comments, or a page) never replaces a good copy: the list keeps blocking with status 3, even if its maintainer emptied it on purpose. Without a copy an empty reply is a failure (status 4). A list that merely shrinks is accepted, as upstream does.
+- Limits: 1,000 enabled lists, 128 MiB and 5 million names per list, 1 MiB per line, 1 GiB for the database, 2 minutes per list from the button and 5 from the scheduler, 10 and 30 minutes per run. A list over a limit fails alone; upstream only skips an overlong line.
+- URLs are checked by a URL parser, not by upstream's character list: `#`, `!` and `HTTPS://` work. A row with a space or line break in its address, an address over 4096 bytes, a type other than 0 and 1, or an id outside 1 to 2147483647 gets status 4. Upstream treats every other type as an allowlist, and can file names under the wrong list for the others.
+- Proxy variables are ignored.
+
+**Status, dates and cache**
+- New content is recognised by its hash. Upstream compares dates and keeps an old list if the new one carries an older date than the last download.
+- A changed list address starts afresh: status 1, or 4 if the new address fails. Upstream goes on with the old address's copy if the host is the same.
+- `--force` downloads everything but keeps the copies as a fallback, and unchanged lists stay at status 2 with their old date. Upstream deletes the copies first, so a forced update without a network empties the blocking.
 - A cached copy that crashes the parser twice is deleted and ends that run.
+- Cache files have other names (`list.<id>.domains`, `list.<id>.json`). DHCP-era `list.*` files outside `listsCache` are ignored.
 - After any failure to reach a list host, not only for a blocked one, the configured upstream DNS server is asked directly.
-- No `gravity_old.db`. Backups are taken before the run instead of after it, so edits made during a run are in the live database but not in that run's backup.
-- No 120 s wait for DNS. The first run and the scheduler retry; the button reports failure and keeps the old list.
+
+**When a run stops or fails**
+- A run that would leave no blocked domain, although a block list is enabled and there were some before, is refused: the old database stays, and with it the old statuses, dates and allowlist entries. Upstream installs the empty one.
 - A failed resync or integrity check keeps the old database. Upstream swaps regardless.
-- The run stops when space is short. Upstream only skips `gravity_old.db`.
+- For lack of space, new content fails alone; the run stops if even the lists that fitted before do not fit. Upstream only skips `gravity_old.db`.
+- A backup is used only if the live database is damaged. Upstream uses one whenever copying the live database fails, for example because of a row that points to a missing group; that row is kept as it is here. The damaged file is kept as `gravity.db.damaged`, and `gravity_restored` is in UTC.
+- An empty or missing database without a usable backup is replaced by a new one with the default list.
+- A database from before v5.0 (schema 1 to 3) with the same domain in both the allow and the deny table is refused on every run. Upstream loses all its deny entries.
+
+**Start, schedule and stopping**
+- FTL starts at once and the first update follows in the background, repeated for up to an hour and at each later start. Upstream waits for DNS first (over 7 minutes measured without a network) and does not try again.
 - Weekly timing counts from the scheduler's start, not early on Sunday.
 - `docker stop` during a button run can still end in a kill after the grace period. The database survives; FTL can lose up to a minute of query history.
-- A list that suddenly shrinks a lot is accepted, as upstream does.
-- `--force` keeps cached copies as a fallback.
-- URLs are checked by a URL parser, not by upstream's character list.
+- Updates refuse to run as root.
+
+**Files**
+- No `gravity_old.db`. Backups are taken before the run instead of after it, so edits made during a run are in the live database but not in that run's backup. They hold no counts, and a backup that a restore passed over is kept as `gravity.db.skipped.1` or `.2`.
+- Files belong to 65532. Backups, cache and lock are mode 0640, their directories 0750. `gravity.path` and `gravity_tmp/` are new; `versions` is not written.
+- A new default list has an empty `date_updated` as NULL, not as an empty text. SQLite's internal change counters differ.
+
+**Not supported:** every `pihole` command except the update; `-g -r recover`, `-r recreate`, `-t`, `-u`, `-n`, `-a`; other values of `files.gravity` and `files.gravity_tmp`.
 
 ## 9. Changes outside `gravity/` that belong to this work
 
