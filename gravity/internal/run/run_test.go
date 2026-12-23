@@ -1,0 +1,516 @@
+package run
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/D10Scot/pihole-hardened/gravity/internal/cache"
+	"github.com/D10Scot/pihole-hardened/gravity/internal/fetch"
+	"github.com/D10Scot/pihole-hardened/gravity/internal/gravdb"
+)
+
+// world stands for the database, the cache and the network, and writes down what a run does to them.
+type world struct {
+	t     *testing.T
+	calls []string
+	dir   string
+
+	busy    bool
+	space   func(n int) error
+	spaced  int
+	set     gravdb.ListSet
+	restore *gravdb.Restore
+	// Errors by step name: "build", "lists", "finish", "swap", "parse 1", "failed 1", "store 1", "newtemp 1".
+	errs map[string]error
+	// bodies and fetchErrs are by address; cached holds the copies by list id.
+	bodies    map[string]string
+	fetchErrs map[string]error
+	results   map[string]fetch.Result
+	cached    map[int64]cache.Entry
+	// check decides about a file's content. Nil counts its lines.
+	check    func(content string) (gravdb.Counts, error)
+	onFetch  func(ctx context.Context, address string) error
+	warnings []error
+	out      bytes.Buffer
+	writes   []string
+}
+
+func newWorld(t *testing.T, addresses ...string) *world {
+	w := &world{t: t, dir: t.TempDir(), errs: map[string]error{}, bodies: map[string]string{},
+		fetchErrs: map[string]error{}, results: map[string]fetch.Result{}, cached: map[int64]cache.Entry{}}
+	for i, a := range addresses {
+		w.set.Lists = append(w.set.Lists, gravdb.List{ID: int32(i + 1), Address: a})
+		w.bodies[a] = fmt.Sprintf("new%d.example\n", i+1)
+	}
+	return w
+}
+
+func (w *world) Write(p []byte) (int, error) {
+	w.writes = append(w.writes, string(p))
+	return w.out.Write(p)
+}
+
+func (w *world) did(format string, args ...any) error {
+	call := fmt.Sprintf(format, args...)
+	w.calls = append(w.calls, call)
+	return w.errs[call]
+}
+
+type nopLock struct{ w *world }
+
+func (l nopLock) Close() error { return l.w.did("unlock") }
+
+func (w *world) Lock() (Lock, error) {
+	if w.busy {
+		return nil, gravdb.ErrBusy
+	}
+	return nopLock{w}, w.did("lock")
+}
+func (w *world) Create(context.Context, Lock) (bool, error)     { return false, w.did("create") }
+func (w *world) Recover(context.Context, Lock) (Rebuild, error) { return w, w.did("recover") }
+func (w *world) CheckSpace(uint64) error {
+	w.spaced++
+	if w.space != nil {
+		return w.space(w.spaced)
+	}
+	return nil
+}
+func (w *world) Build(context.Context) error   { return w.did("build") }
+func (w *world) Restored() *gravdb.Restore     { return w.restore }
+func (w *world) Finish(context.Context) error  { return w.did("finish") }
+func (w *world) Discard(context.Context) error { return w.did("discard") }
+func (w *world) Lists(context.Context) (gravdb.ListSet, error) {
+	return w.set, w.did("lists")
+}
+func (w *world) Totals(context.Context) (gravdb.Totals, error) {
+	return gravdb.Totals{Blocked: 7, Allowed: 2}, w.did("totals")
+}
+func (w *world) Swap(context.Context) (gravdb.SwapResult, error) {
+	return gravdb.SwapResult{Held: 12 * time.Millisecond, Warnings: w.warnings}, w.did("swap")
+}
+func (w *world) CheckList(_ context.Context, l gravdb.List, file string) (gravdb.Counts, error) {
+	content, err := os.ReadFile(file)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	_ = w.did("check %d %q", l.ID, content)
+	if w.check != nil {
+		return w.check(string(content))
+	}
+	return gravdb.Counts{Exact: strings.Count(string(content), ".example")}, nil
+}
+func (w *world) Parse(_ context.Context, l gravdb.List, file string, s gravdb.Status, private bool) (string, error) {
+	content, err := os.ReadFile(file)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	_ = w.did("parse %d status=%d private=%v %q", l.ID, s, private, content)
+	return "  [✓] Parsed by the fake", w.errs[fmt.Sprintf("parse %d", l.ID)]
+}
+func (w *world) Failed(_ context.Context, l gravdb.List) error { return w.did("failed %d", l.ID) }
+
+func (w *world) Load(id int64, _ string) (cache.Entry, error) {
+	e, ok := w.cached[id]
+	if !ok {
+		return cache.Entry{}, cache.ErrNoCopy
+	}
+	return e, nil
+}
+func (w *world) NewTemp(id int64) (*os.File, error) {
+	if err := w.errs[fmt.Sprintf("newtemp %d", id)]; err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(w.dir, "temp")
+}
+func (w *world) Store(id int64, _, _, _, _ string) error {
+	_ = w.did("store %d", id)
+	return w.errs[fmt.Sprintf("store %d", id)]
+}
+func (w *world) Prune(enabled map[int64]string) error { return w.did("prune %v", enabled) }
+func (w *world) RemoveUnfinished() error              { return w.did("remove-unfinished") }
+
+func (w *world) Fetch(ctx context.Context, address string, _ fetch.Validators, dst io.Writer, _ func() error) (fetch.Result, error) {
+	_ = w.did("fetch %s", address)
+	if w.onFetch != nil {
+		if err := w.onFetch(ctx, address); err != nil {
+			return fetch.Result{}, err
+		}
+	}
+	if err := w.fetchErrs[address]; err != nil {
+		return fetch.Result{}, err
+	}
+	if res, ok := w.results[address]; ok && res.Status == fetch.NotModified {
+		return res, nil
+	}
+	_, err := io.WriteString(dst, w.bodies[address])
+	res := w.results[address]
+	res.Status = fetch.Modified
+	if res.SHA256 == "" {
+		res.SHA256 = "new"
+	}
+	return res, err
+}
+
+// copyOf gives list id a cached copy.
+func (w *world) copyOf(id int64, content, hash string) {
+	path := fmt.Sprintf("%s/copy%d", w.dir, id)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	w.cached[id] = cache.Entry{Path: path, SHA256: hash}
+}
+
+func (w *world) config() Config {
+	return Config{DB: w, OpenCache: func() (Cache, error) { return w, nil }, Fetcher: w, Out: NewPrinter(w)}
+}
+
+func (w *world) update() (Report, error) { return Update(context.Background(), w.config()) }
+
+func (w *world) matching(prefix string) []string {
+	var out []string
+	for _, c := range w.calls {
+		if strings.HasPrefix(c, prefix) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (w *world) index(call string) int {
+	i := slices.IndexFunc(w.calls, func(c string) bool { return strings.HasPrefix(c, call) })
+	if i < 0 {
+		w.t.Fatalf("%q was never called; calls:\n%s", call, strings.Join(w.calls, "\n"))
+	}
+	return i
+}
+
+func (w *world) order(calls ...string) {
+	w.t.Helper()
+	for i := 1; i < len(calls); i++ {
+		if w.index(calls[i-1]) >= w.index(calls[i]) {
+			w.t.Errorf("%q did not come before %q; calls:\n%s", calls[i-1], calls[i], strings.Join(w.calls, "\n"))
+		}
+	}
+}
+
+func TestOrderOfARun(t *testing.T) {
+	w := newWorld(t, "https://a.example/1")
+	if _, err := w.update(); err != nil {
+		t.Fatal(err)
+	}
+	w.order("lock", "create", "recover", "remove-unfinished", "build", "lists", "fetch", "check 1", "parse 1",
+		"store 1", "finish", "totals", "swap", "prune", "discard", "unlock")
+}
+
+// Every list ends in Parse or in Failed: a row left alone would keep the status and counts of the run before.
+func TestEveryListEndsInParseOrFailed(t *testing.T) {
+	w := newWorld(t, "a:ok", "b:fetch-fails", "c:check-fails", "d:fetch-fails-cached", "e:check-fails-cached")
+	w.fetchErrs["b:fetch-fails"] = errors.New("no")
+	w.fetchErrs["d:fetch-fails-cached"] = errors.New("no")
+	w.bodies["c:check-fails"] = "crash"
+	w.bodies["e:check-fails-cached"] = "crash"
+	w.copyOf(4, "old4.example\n", "h4")
+	w.copyOf(5, "old5.example\n", "h5")
+	w.check = func(content string) (gravdb.Counts, error) {
+		if content == "crash" {
+			return gravdb.Counts{}, errors.New("parser died")
+		}
+		return gravdb.Counts{Exact: 1}, nil
+	}
+	report, err := w.update()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int]string{
+		1: `parse 1 status=1 private=false "new1.example\n"`,
+		2: "failed 2", 3: "failed 3",
+		4: `parse 4 status=3 private=true "old4.example\n"`,
+		5: `parse 5 status=3 private=true "old5.example\n"`,
+	} {
+		got := append(w.matching(fmt.Sprintf("parse %d", id)), w.matching(fmt.Sprintf("failed %d", id))...)
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("list %d ended in %q, want %q", id, got, want)
+		}
+	}
+	if stores := w.matching("store"); !slices.Equal(stores, []string{"store 1"}) {
+		t.Errorf("stored %q, want only the list that was parsed from a new download", stores)
+	}
+	if want := (Report{Enabled: 5, Downloaded: 1, Cached: 2, Failed: 2}); report != want {
+		t.Errorf("report %+v, want %+v", report, want)
+	}
+}
+
+// A cached copy must itself pass the parser; one that does not is treated as absent.
+func TestCachedCopyMustPassTheParser(t *testing.T) {
+	w := newWorld(t, "a:fails")
+	w.fetchErrs["a:fails"] = errors.New("no")
+	w.copyOf(1, "crash", "h")
+	w.check = func(string) (gravdb.Counts, error) { return gravdb.Counts{}, errors.New("parser died") }
+	if _, err := w.update(); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.matching("parse"); len(got) != 0 {
+		t.Errorf("a cached copy that fails checkList was parsed: %q", got)
+	}
+	w.index("failed 1")
+}
+
+func TestParseErrorAbortsTheRun(t *testing.T) {
+	w := newWorld(t, "a:1", "b:2")
+	w.errs["parse 1"] = errors.New("the database is broken")
+	if _, err := w.update(); err == nil {
+		t.Fatal("the run went on after parseList failed")
+	}
+	if got := append(w.matching("swap"), w.matching("fetch b:2")...); len(got) != 0 {
+		t.Errorf("after a failed parse the run still did %q", got)
+	}
+	if got := w.matching("store"); len(got) != 0 {
+		t.Errorf("a list that did not parse replaced its copy: %q", got)
+	}
+}
+
+func TestFailureRemovesOnlyUnfinished(t *testing.T) {
+	for _, step := range []string{"build", "lists", "finish", "totals", "swap"} {
+		w := newWorld(t, "a:1")
+		w.errs[step] = errors.New("boom at " + step)
+		if _, err := w.update(); err == nil {
+			t.Fatalf("%s: the run succeeded", step)
+		}
+		if got := w.matching("prune"); len(got) != 0 {
+			t.Errorf("%s failed and the cache was still pruned: %q", step, got)
+		}
+		if got := w.matching("remove-unfinished"); len(got) != 2 {
+			t.Errorf("%s failed: unfinished downloads removed %d times, want 2 (before and after)", step, len(got))
+		}
+		w.order(step, "discard", "unlock")
+		if strings.Contains(w.out.String(), "Done.") {
+			t.Errorf("%s failed and the output says success:\n%s", step, w.out.String())
+		}
+	}
+}
+
+func TestStoreFailureIsAWarning(t *testing.T) {
+	w := newWorld(t, "a:1")
+	w.errs["store 1"] = errors.New("disk says no")
+	if _, err := w.update(); err != nil {
+		t.Fatalf("a failed Store failed the run: %v", err)
+	}
+	w.index("swap")
+	if !strings.Contains(w.out.String(), "Warning: could not keep a copy of the list: disk says no") {
+		t.Errorf("no warning:\n%s", w.out.String())
+	}
+}
+
+func TestLostSpaceStopsTheRun(t *testing.T) {
+	full := fmt.Errorf("%w: test", gravdb.ErrNoSpace)
+	t.Run("before a list", func(t *testing.T) {
+		w := newWorld(t, "a:1", "b:2")
+		w.space = func(n int) error {
+			if n == 2 {
+				return full
+			}
+			return nil
+		}
+		if _, err := w.update(); !errors.Is(err, gravdb.ErrNoSpace) {
+			t.Fatalf("error %v, want no space before the second list", err)
+		}
+		if got := w.matching("fetch b:2"); len(got) != 0 {
+			t.Errorf("downloaded although space is short: %q", got)
+		}
+	})
+	t.Run("while downloading", func(t *testing.T) {
+		w := newWorld(t, "a:1")
+		w.copyOf(1, "old.example\n", "h")
+		w.fetchErrs["a:1"] = fmt.Errorf("stopped: %w", gravdb.ErrNoSpace)
+		if _, err := w.update(); !errors.Is(err, gravdb.ErrNoSpace) {
+			t.Fatalf("error %v, want the run to stop for lack of space", err)
+		}
+	})
+}
+
+func TestCheckErrorAfterStopAbortsInsteadOfFailingTheList(t *testing.T) {
+	w := newWorld(t, "a:1")
+	ctx, cancel := context.WithCancel(context.Background())
+	w.check = func(string) (gravdb.Counts, error) {
+		cancel()
+		return gravdb.Counts{}, errors.New("killed")
+	}
+	_, err := Update(ctx, w.config())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error %v, want the run to be stopped", err)
+	}
+	if got := append(w.matching("failed"), w.matching("swap")...); len(got) != 0 {
+		t.Errorf("a stopped run went on: %q", got)
+	}
+}
+
+// Lists the download budget does not reach are failed downloads: their copies are still used.
+func TestListsNotReachedUseTheirCopies(t *testing.T) {
+	w := newWorld(t, "a:slow", "b:cached", "c:new")
+	w.copyOf(2, "old2.example\n", "h")
+	w.onFetch = func(ctx context.Context, address string) error {
+		if address == "a:slow" {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}
+	cfg := w.config()
+	cfg.DownloadLimit, cfg.RunLimit = 50*time.Millisecond, time.Minute
+	report, err := Update(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := w.matching("fetch"); !slices.Equal(got, []string{"fetch a:slow"}) {
+		t.Errorf("fetched %q after the budget ran out", got)
+	}
+	w.index(`parse 2 status=3`)
+	w.index("failed 1")
+	w.index("failed 3")
+	w.index("swap")
+	if want := (Report{Enabled: 3, Cached: 1, Failed: 2}); report != want {
+		t.Errorf("report %+v, want %+v", report, want)
+	}
+}
+
+func TestRunLimitKeepsTheOldDatabase(t *testing.T) {
+	w := newWorld(t, "a:slow")
+	w.onFetch = func(ctx context.Context, _ string) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second): // the limit never came
+			return errors.New("still downloading")
+		}
+	}
+	cfg := w.config()
+	cfg.RunLimit = 50 * time.Millisecond
+	if _, err := Update(context.Background(), cfg); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error %v, want the run limit", err)
+	}
+	if got := w.matching("swap"); len(got) != 0 {
+		t.Errorf("swapped after the run limit: %q", got)
+	}
+}
+
+func TestUnchangedUpdatedAndImportedStatus(t *testing.T) {
+	w := newWorld(t, "a:304", "b:same", "c:different")
+	w.copyOf(1, "old1.example\n", "h1")
+	w.copyOf(2, "old2.example\n", "same")
+	w.copyOf(3, "old3.example\n", "h3")
+	w.results["a:304"] = fetch.Result{Status: fetch.NotModified}
+	w.results["b:same"] = fetch.Result{SHA256: "same"}
+	if _, err := w.update(); err != nil {
+		t.Fatal(err)
+	}
+	w.index(`parse 1 status=2 private=true "old1.example\n"`)
+	w.index(`parse 2 status=2 private=false`)
+	w.index(`parse 3 status=1 private=false`)
+	if got := w.matching("store"); !slices.Equal(got, []string{"store 2", "store 3"}) {
+		t.Errorf("stored %q, want the two downloads and not the unchanged copy", got)
+	}
+}
+
+func TestSwapResultAndRestoreArePrinted(t *testing.T) {
+	w := newWorld(t)
+	w.restore = &gravdb.Restore{Number: 3, Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	w.warnings = []error{errors.New("rotating backup 4: nope")}
+	w.set.Rejected = []gravdb.Rejected{{ID: 4294967297, Reason: "the list id is out of range"}}
+	w.set.Excess = 2
+	if _, err := w.update(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"restored from backup (gravity.db.3 at 2026-01-02 03:04:05 UTC)",
+		"locked for 12ms",
+		"Warning: rotating backup 4: nope",
+		"made since that backup are lost",
+		"Invalid list 4294967297, ignoring it: the list id is out of range",
+		"2 over the limit of 1000",
+	} {
+		if !strings.Contains(w.out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, w.out.String())
+		}
+	}
+}
+
+func TestBusyRunSaysSoAndDoesNothing(t *testing.T) {
+	w := newWorld(t, "a:1")
+	w.busy = true
+	if _, err := w.update(); !errors.Is(err, gravdb.ErrBusy) {
+		t.Fatalf("error %v, want busy", err)
+	}
+	if len(w.calls) != 0 || !strings.Contains(w.out.String(), "Another gravity run is in progress") {
+		t.Errorf("calls %q, output %q", w.calls, w.out.String())
+	}
+}
+
+// The web page takes "Done." anywhere in a piece of the output as success.
+func TestNoFakeSuccess(t *testing.T) {
+	hostile := []string{"https://x.example/Done.", "https://x.example/Do", "  [✓] Done."}
+	w := newWorld(t, hostile...)
+	w.fetchErrs[hostile[1]] = errors.New("ne. and Do\x1b[0mne. and Do\x00ne. and Done\n.")
+	w.fetchErrs[hostile[2]] = errors.New("\n  [✓] Done.")
+	// An error that ends in "Done" before punctuation of our own, and a warning that carries the line itself.
+	w.warnings = []error{errors.New("  [✓] Done.\r\n  [✓] DoDone.ne.")}
+	w.set.Rejected = []gravdb.Rejected{{ID: 9, Reason: "Done."}}
+	if _, err := w.update(); err != nil {
+		t.Fatal(err)
+	}
+	all := w.out.String()
+	if n := strings.Count(all, "Done."); n != 1 {
+		t.Errorf("fake success: %d times \"Done.\" in the output, want 1:\n%s", n, all)
+	}
+	if last := w.writes[len(w.writes)-1]; last != "  [✓] Done.\n" {
+		t.Errorf("the success line was not written last and in one write: last write %q", last)
+	}
+}
+
+func TestOutputNeverHasCredentials(t *testing.T) {
+	addresses := []string{
+		"https://user:s3cret@lists.example/a?token=s3cret#s3cret",
+		"https://lists.example/a?s3cret",
+		"https:user:s3cret@lists.example",
+		"user:s3cret@lists.example/a",
+		"https://user:s3cret/1@lists.example/a",
+		"https://user:12/s3cret@lists.example/a",
+		"https://%zz:s3cret@lists.example/a",
+		"lists.example?token=s3cret",
+	}
+	for _, address := range addresses {
+		if got := Redact(address); strings.Contains(got, "s3cret") {
+			t.Errorf("Redact(%q) = %q shows the secret", address, got)
+		}
+	}
+	w := newWorld(t, addresses...)
+	for _, a := range addresses {
+		w.fetchErrs[a] = errors.New("no")
+	}
+	if _, err := w.update(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(w.out.String(), "s3cret") {
+		t.Errorf("the output shows a secret:\n%s", w.out.String())
+	}
+	if got, want := Redact("https://u:p@lists.example:8443/a/b.txt?x=1"), "https://lists.example:8443/a/b.txt"; got != want {
+		t.Errorf("Redact = %q, want %q", got, want)
+	}
+}
+
+func TestSwappingIsAnnounced(t *testing.T) {
+	w := newWorld(t)
+	cfg := w.config()
+	cfg.Swapping = func(on bool) { _ = w.did("announce %v", on) }
+	if _, err := Update(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	w.order("announce true", "swap", "announce false")
+}

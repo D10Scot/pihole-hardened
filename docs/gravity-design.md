@@ -123,12 +123,13 @@ blocklist database. This file is the contract the code and its reviews are check
 - Test `TestCreateIsAtomic` (kill between schema and list row), `TestCreateRace`, `TestCreateBesideStaleJournal`. Break: create in place; leave the journal.
 
 **R21 `start`.** Run `pihole prepare` as a child and wait up to 60 s. On timeout do not kill it: exec FTL and let it finish. It waits at most 5 s for the lock. Whatever happens (failure, panic, timeout) exec `/usr/bin/pihole-FTL` with argv `/usr/bin/pihole-FTL no-daemon` and the unchanged environment. FTL re-executes `argv[0]`, so the full path matters. Start `pihole first-run` just before.
+- One exception: a SIGTERM that arrives during preparation ends the container instead, because the exec would swallow the stop.
 - Test `TestStartAlwaysExecsFTL` for each failure. Break: return on a prepare error.
 
-**R22 First run.** Exits at once if `info.updated` exists and the schema version is 21 (FTL cannot use a database older than 20, so an unfinished migration must be completed here). Otherwise updates, retrying from 10 s to 5 min apart for an hour. The lock is free between attempts.
+**R22 First run.** Exits at once if `info.updated` exists, the schema version is 21, and blocking is not empty: `gravity` has a row or no block list is enabled. So a container whose network came up too late tries again at its next start (FTL cannot use a database older than 20, so an unfinished migration must be completed here). Otherwise updates, retrying from 10 s to 5 min apart for an hour. The lock is free between attempts.
 - Test `TestFirstRunReleasesLockBetweenAttempts`. Break: hold it.
 
-**R23 Scheduler.** Update at start unless the last success is under an hour old, then every 7 days plus up to 1 hour. After a failure retry from 5 min up to 6 h apart. A busy lock is a retry, not a failure. SIGTERM or SIGINT: stop children and exit within 5 s, but finish a swap that has begun.
+**R23 Scheduler.** Update at start unless the last success is under an hour old, then every 7 days plus up to 1 hour. After a failure retry from 5 min up to 6 h apart. A busy lock is a retry, not a failure. A run in which no list could be downloaded is a failure and is retried, also for the first run. SIGTERM or SIGINT: stop children and exit within 5 s, but finish a swap that has begun.
 - `scheduler-health`: healthy if the last success is under 8 days old, or the scheduler started under an hour ago.
 - `start` records FTL's `files.gravity` in `/etc/pihole/gravity.path`. If that or the caller's own setting is not `/etc/pihole/gravity.db`, `-g` and the scheduler fail and say so.
 - Test with an injected clock. Break: reset the backoff on every attempt.

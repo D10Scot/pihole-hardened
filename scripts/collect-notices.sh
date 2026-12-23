@@ -1,10 +1,11 @@
 #!/bin/sh
 # Build-stage helper (STANDARD 9.1 dependency notices). Collects the licence texts and version facts of everything that is
-# compiled into pihole-FTL or shipped under /var/www/html/admin, into the directory given as $1. Fails if any expected
+# compiled into pihole-FTL or /usr/local/bin/pihole or shipped under /var/www/html/admin, into the directory given as $1. Fails if any expected
 # notice is missing, so a layout change upstream breaks the build instead of silently dropping a notice.
-# Usage: collect-notices.sh <ftl-src> <web-src> <out-dir>
+# Usage: collect-notices.sh <ftl-src> <web-src> <out-dir> <core-src> <goroot>
 set -eu
 ftl=${1:?ftl source dir}; web=${2:?web source dir}; out=${3:?output dir}
+core=${4:?pi-hole core source dir}; goroot=${5:?Go root}
 mkdir -p "${out}"
 
 need() { test -s "$1" || { echo "collect-notices: missing or empty: $1" >&2; exit 1; }; }
@@ -16,6 +17,16 @@ install -m 0444 "${web}/vendor/LICENSE"                  "${out}/web-vendor-LICE
 install -m 0444 "${ftl}/src/dnsmasq/COPYING-v3"          "${out}/dnsmasq-GPL-3.0.txt"
 install -m 0444 "${ftl}/src/tre-regex/LICENSE"           "${out}/tre-regex-LICENSE.txt"
 install -m 0444 "${ftl}/src/config/tomlc17/LICENSE"      "${out}/tomlc17-LICENSE.txt"
+
+# gravity/ is a port of core's gravity.sh and is compiled with the Go standard library and runtime (BSD-3-Clause).
+need "${core}/LICENSE"
+install -m 0444 "${core}/LICENSE"                        "${out}/core-EUPL-1.2.txt"
+# Alpine's Go package leaves out GOROOT/LICENSE. The copy beside the vendored golang.org/x/net, which net/http compiles in,
+# is the same text byte for byte.
+golic="${goroot}/src/vendor/golang.org/x/net/LICENSE"
+need "${golic}"
+grep -q 'Copyright 2009 The Go Authors' "${golic}" || { echo "collect-notices: ${golic} is not the Go licence" >&2; exit 1; }
+install -m 0444 "${golic}"                               "${out}/Go-BSD-3-Clause.txt"
 
 # Notices that live only in a source-file header comment. Each is cut from the first line to the end of the licence text
 # and must contain the permission grant.
