@@ -297,9 +297,6 @@ func (u *Update) restore(ctx context.Context) error {
 			continue
 		}
 		u.Restored = &Restore{Number: n, Time: info.ModTime()}
-		if err := u.keepSkipped(); err != nil {
-			return err
-		}
 		return u.recordRestore(ctx)
 	}
 	return ErrNoUsableDatabase

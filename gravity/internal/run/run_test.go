@@ -33,6 +33,7 @@ type world struct {
 	set     gravdb.ListSet
 	restore *gravdb.Restore
 	skipped []gravdb.SkippedBackup
+	moves   string // where Swap says it moved the first skipped backup
 	fresh   bool
 	// budget, if set, is a size limit shared by all lists, and used what the parsed ones took of it.
 	budget, used int64
@@ -109,6 +110,10 @@ func (w *world) Totals(context.Context) (gravdb.Totals, error) {
 	return gravdb.Totals{Blocked: 7, Allowed: 2}, w.did("totals")
 }
 func (w *world) Swap(context.Context) (gravdb.SwapResult, error) {
+	// As a restore does: the file is moved, and so named, only here.
+	if w.moves != "" {
+		w.skipped[0].Kept = w.moves
+	}
 	return gravdb.SwapResult{Held: 12 * time.Millisecond, Warnings: w.warnings}, w.did("swap")
 }
 func (w *world) CheckList(ctx context.Context, l gravdb.List, file string, reserved int64) (gravdb.Counts, error) {
@@ -938,6 +943,26 @@ func TestUnusableBackupsAreNamed(t *testing.T) {
 		}
 		if n := strings.Count(out, "\n  [✓] Done."); n != map[bool]int{false: 1, true: 0}[failed] {
 			t.Errorf("failed=%v: %d success lines:\n%s", failed, n, out)
+		}
+	}
+}
+
+func TestKeptBackupIsNamedAfterTheSwap(t *testing.T) {
+	const said = "Backup gravity.db.2 was kept as /volume/kept"
+	for name, failed := range map[string]string{"swapped": "", "swap failed after the move": "swap"} {
+		w := newWorld(t, "a:1")
+		w.skipped = []gravdb.SkippedBackup{{Number: 2, Err: errors.New("no version")}, {Number: 3, Err: errors.New("empty")}}
+		w.moves = "/volume/kept"
+		if failed != "" {
+			w.errs[failed] = errors.New("no rename")
+		}
+		if _, err := w.update(); (err != nil) != (failed != "") {
+			t.Fatal(name, err)
+		}
+		out := w.out.String()
+		at := strings.Index(out, said)
+		if at < 0 || at < strings.Index(out, "Number of gravity domains") || strings.Count(out, "was kept as") != 1 {
+			t.Errorf("%s: want the moved file named once, after the swap:\n%s", name, out)
 		}
 	}
 }

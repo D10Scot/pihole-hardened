@@ -36,8 +36,10 @@ func (u *Update) keepSkipped() error {
 			return fmt.Errorf("keeping the unusable backups: %w", err)
 		}
 	}
-	for n := len(move); n >= 1; n-- {
-		s := &u.Skipped[move[n-1]]
+	// The newest first: a run killed between two moves then leaves the other in the rotation, and the next run shifts
+	// the one already here out of its way instead of overwriting it.
+	for i, at := range move {
+		s, n := &u.Skipped[at], i+1
 		if err := os.Rename(d.backupPath(s.Number), d.skippedPath(n)); err != nil {
 			return fmt.Errorf("keeping backup %d: %w", s.Number, err)
 		}

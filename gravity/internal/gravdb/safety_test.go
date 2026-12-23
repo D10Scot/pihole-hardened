@@ -71,19 +71,29 @@ func TestLiveReadsAreLimited(t *testing.T) {
 	}
 }
 
-// A pipe in place of the journal is refused before SQLite waits on it.
+// Anything but a file in place of the journal is refused before SQLite opens it: a pipe would hang it.
 func TestJournalThatIsNoFileIsRefused(t *testing.T) {
 	t.Parallel()
-	d := newDB(t, userDir(t))
-	if err := syscall.Mkfifo(d.Path()+"-journal", 0o600); err != nil {
-		t.Fatal(err)
-	}
-	lock := lockDB(t, d)
-	ctx, cancel := context.WithTimeout(bg, 20*time.Second)
-	defer cancel()
-	_, err := d.Recover(ctx, lock)
-	if err == nil || !strings.Contains(err.Error(), "gravity.db-journal is not a regular file") {
-		t.Errorf("Recover = %v, want the journal refused at once", err)
+	for name, plant := range map[string]func(path string) error{
+		"pipe":      func(p string) error { return syscall.Mkfifo(p, 0o600) },
+		"directory": func(p string) error { return os.Mkdir(p, 0o700) },
+		"link":      func(p string) error { return os.Symlink(os.Args[0], p) },
+		"device":    func(p string) error { return syscall.Mknod(p, syscall.S_IFCHR|0o600, 1<<8|3) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := newDB(t, userDir(t))
+			if err := plant(d.Path() + "-journal"); err != nil {
+				t.Fatal(err)
+			}
+			lock := lockDB(t, d)
+			ctx, cancel := context.WithTimeout(bg, 20*time.Second)
+			defer cancel()
+			_, err := d.Recover(ctx, lock)
+			if err == nil || !strings.Contains(err.Error(), "gravity.db-journal is not a regular file") {
+				t.Errorf("Recover = %v, want the journal refused at once", err)
+			}
+		})
 	}
 }
 
@@ -219,6 +229,73 @@ func TestSkippedBackupsAreBounded(t *testing.T) {
 	kept("e", "f")
 }
 
+// A restore moves what it passed over only when it swaps: after a run that stops before, the same backups are tried
+// again, the newest first.
+func TestFailedRunMovesNoBackup(t *testing.T) {
+	t.Parallel()
+	stops := map[string]func(t *testing.T, d *DB, u *Update){
+		"after Build": func(*testing.T, *DB, *Update) {},
+		"in Swap": func(t *testing.T, d *DB, u *Update) {
+			if err := ingest(u, listContent); err != nil {
+				t.Fatal(err)
+			}
+			if err := u.Finish(bg); err != nil {
+				t.Fatal(err)
+			}
+			d.afterResync = func() { writeFile(t, d.tempPath()+"-journal", "in the way") }
+			if _, err := u.Swap(bg); err == nil {
+				t.Fatal("the swap went through")
+			}
+		},
+	}
+	for name, stop := range stops {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := userDir(t)
+			mustSQL(t, preciousBackup(t, dir, 1), "UPDATE info SET value = '22' WHERE property = 'version';")
+			oneBackup(t, dir, 2, userData)
+			d := newDB(t, dir)
+			writeFile(t, d.Path(), "")
+			u := built(t, d)
+			if len(u.Skipped) != 1 || u.Restored == nil {
+				t.Fatalf("Skipped=%+v Restored=%+v", u.Skipped, u.Restored)
+			}
+			stop(t, d, u)
+			if !present(d.backupPath(1)) || present(d.skippedPath(1)) || u.Skipped[0].Kept != "" {
+				t.Errorf("a run that failed moved the backup: %+v", u.Skipped)
+			}
+		})
+	}
+}
+
+// Whichever rename a run is killed at, the next one still has both backups that are to be kept.
+func TestKillBetweenTheMovesLosesNoBackup(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	names := map[int]string{1: "newest.example", 2: "second.example"}
+	for n, name := range names {
+		b := oneBackup(t, base, n, "INSERT INTO domainlist (type, domain) VALUES (1, '"+name+"');")
+		mustSQL(t, b, "DELETE FROM info WHERE property = 'version';")
+	}
+	d0 := newDB(t, base)
+	writeFile(t, d0.skippedPath(1), "kept by an earlier run")
+	writeFile(t, d0.Path(), "")
+	killEachStep(t, "run", "?rename,?renameat,?renameat2", func() string { return cloneDir(t, base) },
+		func(dir string, n int) {
+			d := newDB(t, dir)
+			mustUpdate(t, d)
+			paths, _ := filepath.Glob(filepath.Join(d.backupDir(), "*"))
+			for _, name := range names {
+				if !slices.ContainsFunc(paths, func(p string) bool {
+					got, err := trySQL(p, "SELECT count(*) FROM domainlist WHERE domain = '"+name+"';")
+					return err == nil && got == "1"
+				}) {
+					t.Errorf("%s is gone; left: %v", name, paths)
+				}
+			}
+		})
+}
+
 // A damaged backup does not make the newer one behind it expendable.
 func TestEverySkippedBackupIsLookedAt(t *testing.T) {
 	t.Parallel()
@@ -262,6 +339,30 @@ func TestZeroedSchemaIsNotRecreated(t *testing.T) {
 	_, u, err := update(newDB(t, dir), listContent)
 	if !errors.Is(err, ErrNoUsableDatabase) || u.Recreated || readFile(t, live) != before {
 		t.Errorf("err=%v Recreated=%v: a full database was replaced", err, u.Recreated)
+	}
+}
+
+// The journal of a file that is not kept, empty or not, does not stay beside the restored database.
+func TestJournalBesideTablelessLiveAtSwap(t *testing.T) {
+	t.Parallel()
+	dir := userDir(t)
+	oneBackup(t, dir, 1, userData)
+	d := newDB(t, dir)
+	if err := os.Remove(d.Path()); err != nil {
+		t.Fatal(err)
+	}
+	bare["no tables"](t, d.Path())
+	u := finished(t, d)
+	if u.Restored == nil {
+		t.Fatal("the backup was not restored")
+	}
+	d.afterResync = func() { writeFile(t, d.Path()+"-journal", "late journal") }
+	if _, err := u.Swap(bg); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := filepath.Glob(d.Path() + ".orphan-*-journal")
+	if present(d.Path()+"-journal") || len(kept) != 1 {
+		t.Errorf("a journal was left beside the restored database, kept aside: %v", kept)
 	}
 }
 

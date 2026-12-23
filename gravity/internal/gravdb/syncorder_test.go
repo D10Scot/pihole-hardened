@@ -92,4 +92,27 @@ rename gravity_backups/gravity.db.1 gravity_backups/gravity.db.2
 rename gravity_backups/gravity.db.new gravity_backups/gravity.db.1
 sync gravity_backups`)
 	})
+	t.Run("restore past a backup", func(t *testing.T) {
+		dir := userDir(t)
+		mustSQL(t, oneBackup(t, dir, 1, userData), "DELETE FROM info WHERE property = 'version';")
+		oneBackup(t, dir, 2, userData)
+		damageHeader(t, filepath.Join(dir, "gravity.db"))
+		wantFlushes(t, flushes(t, "run", dir), `sync gravity.db.restore
+sync gravity.db.restore
+sync .
+sync gravity_backups/gravity.db.new
+sync gravity_backups
+sync gravity.db_temp
+sync gravity.db_temp
+rename gravity.db.damaged.new gravity.db.damaged
+sync .
+sync .
+rename gravity_backups/gravity.db.1 gravity_backups/gravity.db.skipped.1
+sync gravity_backups
+rename gravity.db_temp gravity.db
+sync .
+rename gravity_backups/gravity.db.2 gravity_backups/gravity.db.3
+rename gravity_backups/gravity.db.new gravity_backups/gravity.db.1
+sync gravity_backups`)
+	})
 }

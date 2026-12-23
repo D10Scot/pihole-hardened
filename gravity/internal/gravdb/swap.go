@@ -147,6 +147,13 @@ func (u *Update) replace(ctx context.Context, session *ftl.Session, original os.
 			return fmt.Errorf("setting aside the journals of the old database: %w", err)
 		}
 	}
+	// Only now: a run that fails before this leaves every backup where it was, to be tried again. A new database, made
+	// when none could be restored, had them moved in Build.
+	if u.Restored != nil {
+		if err := u.keepSkipped(); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(d.tempPath(), d.Path()); err != nil {
 		return fmt.Errorf("replacing the gravity database: %w", err)
 	}

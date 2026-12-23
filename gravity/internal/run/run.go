@@ -124,6 +124,8 @@ func (u *update) recovered(ctx context.Context) (err error) {
 			u.out.Line("  [i] Could not remove unfinished downloads: %v", rerr)
 		}
 	}()
+	// At the end, as a restore moves them only when it swaps, and also after a failure that came after a move.
+	defer u.nameKept()
 	set, err := u.build(ctx)
 	if err != nil {
 		return err
@@ -140,6 +142,15 @@ func (u *update) recovered(ctx context.Context) (err error) {
 	swapped = true
 	u.prune(set)
 	return nil
+}
+
+// nameKept says where the backups that were moved out of the rotation are now.
+func (u *update) nameKept() {
+	for _, s := range u.rebuild.Skipped() {
+		if s.Kept != "" {
+			u.out.Line("  [i] Backup gravity.db.%d was kept as %s", s.Number, s.Kept)
+		}
+	}
 }
 
 func (u *update) build(ctx context.Context) (gravdb.ListSet, error) {
