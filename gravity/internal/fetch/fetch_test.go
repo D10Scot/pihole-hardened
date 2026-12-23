@@ -48,7 +48,7 @@ func TestNewRequiresPolicyAndResolver(t *testing.T) {
 }
 
 func TestDefaultLimits(t *testing.T) {
-	want := Limits{64 << 20, 128 << 20, 1 << 20, 64 << 10, 10 * time.Second, 30 * time.Second, 5 * time.Minute, 5, 8 << 20}
+	want := Limits{64 << 20, 128 << 20, 1 << 20, 64 << 10, 10 * time.Second, 2 * time.Second, 30 * time.Second, 5 * time.Minute, 5, 8 << 20}
 	if got := DefaultLimits(); got != want {
 		t.Errorf("DefaultLimits() = %+v", got)
 	}
@@ -77,7 +77,7 @@ func TestDownload(t *testing.T) {
 		t.Errorf("result %+v body %q", res, got)
 	}
 	if request.URL.RequestURI() != "/hosts?x=1" || request.Header.Get("Accept-Encoding") != "gzip" ||
-		request.Header.Get("Referer") != "" || request.Header.Get("Authorization") != "" || !request.Close {
+		request.Header.Get("Referer") != "" || request.Header.Get("Authorization") != "" || !request.Close || request.UserAgent() != "pihole-gravity" {
 		t.Errorf("request %s %v, connection closed after it: %v", request.URL, request.Header, request.Close)
 	}
 }
@@ -796,6 +796,7 @@ func TestHTMLBodyRefused(t *testing.T) {
 	e := newEnv(t)
 	refused := []string{
 		"<!DOCTYPE html>", "<!doctype html>", "<html>", "<HTML lang=en>", "<head>", "<body>", "<?xml version=\"1.0\"?>",
+		"<!-- x -->", "<!--\n-->\n<html>", "<script>", "  <SCRIPT src=x>", "<meta charset=utf-8>",
 		"\xef\xbb\xbf<html>", "\r\n\t  <Html>", "\xef\xbb\xbf \n<!DocType x>", strings.Repeat(" \n", 100000) + "<html>",
 	}
 	for i, page := range refused {
@@ -808,7 +809,7 @@ func TestHTMLBodyRefused(t *testing.T) {
 		}
 	}
 	for _, list := range []string{
-		"", "a.example\n", "# <html>\n", "[Adblock Plus 2.0]\n<html>", "<!-- x -->", "<htm", "< html>", "a<html>",
+		"", "a.example\n", "# <html>\n", "[Adblock Plus 2.0]\n<html>", "<!- x", "<scrip", "<met", "<htm", "< html>", "a<html>",
 		"\xef\xbb<html>", "\xef\xbb\xbf\xef\xbb\xbf<html>", "||a.example^\n",
 	} {
 		e.serve(pubA, func(w http.ResponseWriter, _ *http.Request) {

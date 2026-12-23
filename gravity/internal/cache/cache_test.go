@@ -93,6 +93,48 @@ func TestStoreAndLoad(t *testing.T) {
 	}
 }
 
+func TestStoreWritesBothFilesBeforeRenaming(t *testing.T) {
+	for _, failing := range []int{1, 2} {
+		c := open(t)
+		store(t, c, 1, addressA, "old.example\n")
+		f, _ := c.NewTemp(1)
+		f.WriteString("new.example\n")
+		f.Close()
+		calls := 0
+		c.sync = func(*os.File) error {
+			if calls++; calls == failing {
+				return syscall.EIO
+			}
+			return nil
+		}
+		if err := c.Store(1, addressA, f.Name(), "", ""); !errors.Is(err, syscall.EIO) {
+			t.Fatalf("sync %d failing: %v", failing, err)
+		}
+		if e, err := c.Load(1, addressA); err != nil || read(t, e.Path) != "old.example\n" {
+			t.Errorf("sync %d failing lost the old copy: something was renamed before both files were on disk (%v)", failing, err)
+		}
+		os.Remove(f.Name())
+		if got := files(t, c); !slices.Equal(got, []string{"list.1.domains", "list.1.json"}) {
+			t.Errorf("sync %d failing left %v", failing, got)
+		}
+	}
+}
+
+func TestStoreSucceedsWhenUpstreamsFileStays(t *testing.T) {
+	c := open(t)
+	put(t, c, "list.1.lists.example.domains", "old.example\n")
+	c.unlink = func(path string) error { return &os.PathError{Op: "remove", Path: path, Err: syscall.EPERM} }
+	f, _ := c.NewTemp(1)
+	f.WriteString("new.example\n")
+	f.Close()
+	if err := c.Store(1, addressA, f.Name(), "", ""); err != nil {
+		t.Errorf("the list was stored, yet failing to remove upstream's file reported: %v", err)
+	}
+	if e, err := c.Load(1, addressA); err != nil || e.Imported || read(t, e.Path) != "new.example\n" {
+		t.Errorf("%+v %v", e, err)
+	}
+}
+
 func TestForceKeepsCopy(t *testing.T) {
 	c := open(t)
 	store(t, c, 1, addressA, "a.example\n")

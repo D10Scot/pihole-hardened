@@ -32,14 +32,19 @@ var errID = errors.New("cache: list id out of range")
 
 // Cache is one listsCache directory. Callers hold the gravity lock, so there is
 // only ever one writer.
-type Cache struct{ dir string }
+type Cache struct {
+	dir string
+	// Replaced by tests to make a step fail.
+	sync   func(*os.File) error
+	unlink func(string) error
+}
 
 // Open uses dir, creating it if needed.
 func Open(dir string) (*Cache, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	return &Cache{dir: dir}, nil
+	return &Cache{dir: dir, sync: (*os.File).Sync, unlink: os.Remove}, nil
 }
 
 type metadata struct {
@@ -179,8 +184,9 @@ func (c *Cache) NewTemp(id int64) (*os.File, error) {
 }
 
 // Store makes the file at tempPath the copy of list id and removes upstream's
-// files for that id. A crash part-way leaves hashes that do not match, which
-// Load treats as no copy.
+// files for that id. Both files are on disk before either is renamed, which
+// leaves the two renames as the only window in which a crash gives hashes that
+// do not match; Load treats that as no copy.
 func (c *Cache) Store(id int64, address, tempPath, etag, lastModified string) error {
 	if err := checkID(id); err != nil {
 		return err
@@ -204,28 +210,38 @@ func (c *Cache) Store(id int64, address, tempPath, etag, lastModified string) er
 	if err := f.Chmod(contentMode); err != nil {
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	if err := c.sync(f); err != nil {
 		return err
 	}
+	meta, err := c.writeTemp(id, data)
+	if err != nil {
+		return err
+	}
+	// Does nothing once the file has been renamed.
+	defer os.Remove(meta)
 	if err := os.Rename(tempPath, c.contentPath(id)); err != nil {
 		return err
 	}
-	if err := c.writeAtomic(id, c.metaPath(id), data); err != nil {
+	if err := os.Rename(meta, c.metaPath(id)); err != nil {
 		return err
 	}
 	if err := c.syncDir(); err != nil {
 		return err
 	}
-	return c.remove(func(name string) bool {
+	// The new copy is in place and preferred, so a leftover of upstream's is
+	// not worth failing the list for. The next Store tries again.
+	_ = c.remove(func(name string) bool {
 		m := upstreamFile.FindStringSubmatch(name)
 		return m != nil && m[1] == strconv.FormatInt(id, 10)
 	})
+	return nil
 }
 
-func (c *Cache) writeAtomic(id int64, path string, data []byte) (err error) {
+// writeTemp puts data on disk under an unfinished name and returns it.
+func (c *Cache) writeTemp(id int64, data []byte) (name string, err error) {
 	f, err := c.NewTemp(id)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() {
 		f.Close()
@@ -234,15 +250,15 @@ func (c *Cache) writeAtomic(id int64, path string, data []byte) (err error) {
 		}
 	}()
 	if _, err = f.Write(data); err != nil {
-		return err
+		return "", err
 	}
 	if err = f.Chmod(contentMode); err != nil {
-		return err
+		return "", err
 	}
-	if err = f.Sync(); err != nil {
-		return err
+	if err = c.sync(f); err != nil {
+		return "", err
 	}
-	return os.Rename(f.Name(), path)
+	return f.Name(), nil
 }
 
 func (c *Cache) syncDir() error {
@@ -271,7 +287,7 @@ func (c *Cache) remove(doomed func(name string) bool) error {
 		if e.IsDir() || !doomed(e.Name()) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(c.dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := c.unlink(filepath.Join(c.dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}
 	}
