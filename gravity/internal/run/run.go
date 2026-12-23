@@ -72,6 +72,9 @@ func Update(ctx context.Context, cfg Config) (Report, error) {
 	case errors.Is(err, gravdb.ErrCopyFailed):
 		u.out.Line("  [✗] The gravity database is healthy but could not be processed. It was kept, and blocking "+
 			"continues with the old lists (%v)", err)
+	case errors.Is(err, gravdb.ErrNoSpace):
+		u.out.Line("  [✗] %v", err)
+		u.out.Line("  [i] The old database was kept. Free space on the volume and run the update again")
 	case err != nil:
 		u.out.Line("  [✗] %v", err)
 	default:

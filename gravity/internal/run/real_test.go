@@ -310,3 +310,87 @@ func TestGrownListOnASmallVolume(t *testing.T) {
 		})
 	}
 }
+
+// named is a list of n names, told apart by tag.
+func named(tag string, n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "%x.%s.example\n", i, tag)
+	}
+	return b.String()
+}
+
+// capped gives the volume so many bytes above the reserve on top of what is on it now.
+func (v *volume) capped(headroom int64) {
+	capacity := v.used() + gravdb.Reserve + headroom
+	v.free = func(string) (uint64, error) { return uint64(max(0, capacity-v.used())), nil }
+}
+
+// TestCopyWithoutSpaceStopsTheRun (R13): a list that fitted before must not be dropped because the volume has filled up.
+func TestCopyWithoutSpaceStopsTheRun(t *testing.T) {
+	v := newVolume(t, "", 2)
+	v.servers.bodies["l:1"], v.servers.bodies["l:2"] = "a.example\n", named("large", 100_000)
+	if report, err := v.update(); err != nil || report.Downloaded != 2 {
+		t.Fatalf("before: %+v, %v\n%s", report, err, v.out.String())
+	}
+	v.capped(5 << 20)
+	v.servers.answers["l:1"], v.servers.answers["l:2"] = fetch.NotModified, fetch.NotModified
+	_, err := v.update()
+	if !errors.Is(err, gravdb.ErrNoSpace) {
+		t.Errorf("error %v, want the run to stop for lack of space\n%s", err, v.out.String())
+	}
+	if v.names(1) != "1" || v.names(2) != "100000" {
+		t.Errorf("the old database was not kept: %s and %s names", v.names(1), v.names(2))
+	}
+	if !strings.Contains(v.out.String(), "Free space on the volume") {
+		t.Errorf("the output does not say what to do:\n%s", v.out.String())
+	}
+}
+
+// TestCopyIsCheckedWithoutTheDownload: a download that is not used is gone before the copy has to fit.
+func TestCopyIsCheckedWithoutTheDownload(t *testing.T) {
+	for name, body := range map[string]string{
+		"refused for space":   named("refused", 500_000),
+		"large without names": strings.Repeat("# nothing but a comment\n", 450_000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newVolume(t, "", 1)
+			v.servers.bodies["l:1"] = named("kept", 50_000)
+			if report, err := v.update(); err != nil || report.Downloaded != 1 {
+				t.Fatalf("before: %+v, %v\n%s", report, err, v.out.String())
+			}
+			// Room for the copy, which takes about 9 MiB, but not beside the download of 10.
+			v.capped(14 << 20)
+			v.servers.bodies["l:1"] = body
+			report, err := v.update()
+			if err != nil || report.Cached != 1 || v.names(1) != "50000" {
+				t.Errorf("%+v, %v, %s names\n%s", report, err, v.names(1), v.out.String())
+			}
+		})
+	}
+}
+
+// TestListGrowsUntilRefused (R13): the international list, stored far longer than its file and last in line, keeps its
+// names at every size the list before it can reach.
+func TestListGrowsUntilRefused(t *testing.T) {
+	var idn strings.Builder
+	for i := range 2000 {
+		fmt.Fprintf(&idn, "%s%x.example\n", strings.Repeat("㍿", 8), i)
+	}
+	v := newVolume(t, "", 2)
+	v.servers.bodies["l:1"], v.servers.bodies["l:2"] = "a.example\n", idn.String()
+	v.limit = 8 << 20
+	if report, err := v.update(); err != nil || report.Downloaded != 2 {
+		t.Fatalf("before: %+v, %v\n%s", report, err, v.out.String())
+	}
+	v.servers.answers["l:2"] = fetch.NotModified
+	refused := false
+	for n := 500; !refused; n += 250 {
+		v.servers.bodies["l:1"] = longNames(n)
+		report, err := v.update()
+		if err != nil || v.names(2) != "2000" {
+			t.Fatalf("list 1 with %d names: list 2 has %s of 2000: %+v, %v\n%s", n, v.names(2), report, err, v.out.String())
+		}
+		refused = report.Cached > 0
+	}
+}

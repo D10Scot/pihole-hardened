@@ -166,6 +166,11 @@ func (u *update) checkCopy(ctx context.Context, l gravdb.List, file string) (gra
 		u.out.Line("  [i] Checking the cached copy once more")
 		c, err = u.check(ctx, l, file, 0)
 	}
+	// The list fitted when its copy was stored: the volume is now too full for what it held before, and going on would
+	// drop it. Only newly downloaded content fails alone for lack of space.
+	if err == nil && errors.Is(c.failed, gravdb.ErrNoSpace) {
+		return c.counts, false, fmt.Errorf("checking the cached copy of a list: %w", c.failed)
+	}
 	if err != nil || !c.crashed {
 		return c.counts, err == nil && c.failed == nil, err
 	}
@@ -197,6 +202,8 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 	}
 	// An empty reply must not push out a copy that still has names.
 	if fresh.counts.Names() == 0 && have.ok {
+		// It is not needed either way, and its size must not leave the copy without space.
+		discard(file)
 		old, ok, err := u.checkCopy(ctx, l, have.Path)
 		if err != nil {
 			return err
@@ -206,18 +213,15 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 			return u.keepCopy(ctx, l)
 		}
 		if old.Names() > 0 {
-			discard(file)
 			u.out.Line("  [i] Received a list without any domain")
 			return u.useCopy(ctx, l, have.Path)
 		}
+		// Neither has a name, so the copy stands for both.
+		status := u.compare(have, res)
+		u.report.Downloaded++
+		return u.parseCopy(ctx, l, have.Path, status)
 	}
-	status := gravdb.StatusUpdated
-	if have.ok && have.SHA256 == res.SHA256 {
-		status = gravdb.StatusUnchanged
-		u.out.Line("  [i] List stayed unchanged")
-	} else {
-		u.out.Line("  [i] List has been updated")
-	}
+	status := u.compare(have, res)
 	u.report.Downloaded++
 	if err := u.parse(ctx, l, file, status, res.Private); err != nil {
 		return err
@@ -226,6 +230,16 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 		u.out.Line("  [i] Warning: could not keep a copy of the list: %v", err)
 	}
 	return nil
+}
+
+// compare says whether a download differs from the copy.
+func (u *update) compare(have cached, res fetch.Result) gravdb.Status {
+	if have.ok && have.SHA256 == res.SHA256 {
+		u.out.Line("  [i] List stayed unchanged")
+		return gravdb.StatusUnchanged
+	}
+	u.out.Line("  [i] List has been updated")
+	return gravdb.StatusUpdated
 }
 
 // fallBack is a failed download: use the copy if it passes the parser, else the list has nothing.
