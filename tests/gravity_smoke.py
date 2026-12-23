@@ -55,12 +55,23 @@ class Suite:
         self.https = self.listener(tls=self.certs["good"])
         self.http = self.listener()
         self.wrong_cert = self.listener(tls=self.certs["bad"])
+        self.named = (("HTTPS", self.https), ("plain HTTP", self.http), ("untrusted certificate", self.wrong_cert))
         self.dns = DnsServer(self.host.listen)
 
     def listener(self, tls=None, address=None):
         listener = Listener(self.routes, address or self.host.listen, tls)
         self.listeners.append(listener)
         return listener
+
+    def server_report(self):
+        """What the list servers saw, to tell a fault in the test's surroundings from one in the updater."""
+        lines = ["list server, %s, port %d: %d connections, %d requests, %d TLS handshake errors%s" % (
+            what, x.port, x.connections, len(x.requests), len(x.handshake_errors),
+            "".join("\n    " + e for e in x.handshake_errors[-3:])) for what, x in self.named]
+        lines.append("0 connections to a server that should have been asked: the container did not reach the runner "
+                     "(network or firewall). Handshake errors on the HTTPS server: it does not trust the test CA "
+                     "(SSL_CERT_FILE or its mount). The untrusted-certificate server is meant to have them.")
+        return "\n".join(lines)
 
     def url(self, path, listener=None, scheme="https", userinfo="", query=""):
         listener = listener or self.https
@@ -283,7 +294,9 @@ def s4_loopback(suite, s, log):
         raise Failure("control failed: the loopback server does not count its connections")
     lists = ["https://127.0.0.1:%d/s4/good" % secure.port, "https://inside.test:%d/s4/good" % secure.port,
              "http://127.0.0.1:%d/s4/good" % insecure.port, "http://inside.test:%d/s4/good" % insecure.port]
-    s = suite.scenario("s4-loopback")
+    outer, s = s, suite.scenario("s4-loopback")
+    # A volume of its own; its containers are the outer scenario's, to have their logs printed and be removed with it.
+    s.containers = outer.containers
     s.once(["prepare"], network="none")
     s.sql_once("DELETE FROM adlist;" + "".join("INSERT INTO adlist (address) VALUES ('%s');" % u for u in lists))
     # Plain http is allowed for both hosts, so that only the rule about the address can refuse.
@@ -329,6 +342,8 @@ def s5(suite, s, log):
     finally:
         gate.set()
     out = button.finish(90)
+    if docker("inspect", "-f", "{{.State.Running}}", scheduler).stdout.strip() != "true":
+        raise Failure("the scheduler stopped after finding the lock busy:\n" + s.host.logs(scheduler))
     p.wait_answer(names("v2")[0], BLOCKED_A)
     p.expect(blocked=names("v2", "first", "edited"), upstream=names("v1"))
     p.check_integrity()
@@ -349,7 +364,8 @@ def s5(suite, s, log):
                     what, "\n".join(ln for ln in text.splitlines() if secret in ln)[:600]))
 
 
-# S6: docker stop during a button run.
+# S6: docker stop during a button run. The kill lands during a download; kills during the copy and the swap are covered
+# by the unit tests in the image build.
 def s6(suite, s, log):
     big = suite.serve("/s6/big", generated(150_000, "s6"))
     slow = suite.serve("/s6/slow", hosts_list(*names("slow-v1")))
@@ -388,25 +404,28 @@ def s6(suite, s, log):
 # S7: a million names beside a live FTL in 1 GB.
 def s7(suite, s, log):
     count = 1_000_000
-    url = suite.serve("/s7/list", hosts_list(*names("small")))
+    rule = "||%s^" % names("small")[0]
+    url = suite.serve("/s7/list", hosts_list(rule))
     s.seed([(url, BLOCK)])
     p = s.start()
     p.expect(blocked=names("small"), upstream=names("open"))
-    suite.serve("/s7/list", names("small")[0].encode() + b"\n" + generated(count, "big"))
-    probes, lost, changed = [], [], []
+    suite.serve("/s7/list", hosts_list(rule) + generated(count, "big"))
+    probes, lost, wrong = [], [], []
     stop = threading.Event()
 
     def prober():
         wanted = [(names("small")[0], BLOCKED_A), (names("open")[0], UPSTREAM_A)]
         while not stop.is_set():
-            for name, want in wanted:
+            for parent, want in wanted:
+                # A name never asked before, so that FTL's cache cannot hide what the database says now.
+                name = "p%d.%s" % (len(probes), parent)
                 started = time.monotonic()
                 try:
                     rcode, addresses = dns_query(*p.dns, name, timeout=5)
                     if rcode != 0 or not addresses:
                         lost.append("%s: rcode %d, no address" % (name, rcode))
                     elif addresses[0] != want:
-                        changed.append("%s: %s" % (name, addresses[0]))
+                        wrong.append("%s: %s, expected %s" % (name, addresses[0], want))
                 except OSError as e:
                     lost.append("%s: %s" % (name, e))
                 probes.append((started, time.monotonic()))
@@ -433,8 +452,8 @@ def s7(suite, s, log):
             events = " ".join(p.cgroup("memory.events"))
         except Failure as gone:
             events = "unreadable (%s)" % gone
-        raise Failure("the million-name run failed; container: %s; memory.events: %s; %d lost DNS probes %s\n%s"
-                      % (state, events, len(lost), lost[:3], e)) from None
+        raise Failure("the million-name run failed; container: %s; memory.events: %s; %d lost DNS probes %s, "
+                      "%d wrong answers %s\n%s" % (state, events, len(lost), lost[:3], len(wrong), wrong[:3], e)) from None
     finally:
         stop.set()
         thread.join(10)
@@ -445,12 +464,14 @@ def s7(suite, s, log):
     except (ValueError, IndexError):
         log("note: this kernel has no memory.peak; the figure is the highest sample")
     gap = max((b[1] - a[1] for a, b in zip(probes, probes[1:])), default=999)
-    log("peak memory %.0f MiB of 1024; run %.0fs; %d DNS probes, longest gap %.1fs; %d answers differed during the run"
-        % (peak / 2**20, ended - began, len(probes), gap, len(changed)))
+    log("peak memory %.0f MiB of 1024; run %.0fs; %d DNS probes, longest gap %.1fs; %d wrong answers"
+        % (peak / 2**20, ended - began, len(probes), gap, len(wrong)))
     if events.get("oom_kill") != "0" or p.inspect("{{.State.OOMKilled}}") != "false":
         raise Failure("out-of-memory kill in the container: memory.events %s" % events)
     if lost:
         raise Failure("DNS was lost during the run: %d of %d probes, first: %s" % (len(lost), len(probes), lost[:3]))
+    if wrong:
+        raise Failure("wrong DNS answers during the run: %d of %d probes, first: %s" % (len(wrong), len(probes), wrong[:3]))
     if not probes or probes[0][0] > began + 2 or probes[-1][1] < ended - 2 or gap > 10:
         raise Failure("the DNS probes do not cover the run: %d probes, longest gap %.1fs" % (len(probes), gap))
     number = p.lists()[url]["number"]
@@ -530,6 +551,7 @@ def main(argv):
             with out:
                 print("::error::gravity %s: %s" % (key.upper(), message.split("\n")[0]))
                 print("gravity %s: FAIL in %.0fs: %s" % (key.upper(), time.monotonic() - started, message))
+                print(suite.server_report())
                 for c in s.containers:
                     text = suite.host.logs(c, queries=False)
                     if text:

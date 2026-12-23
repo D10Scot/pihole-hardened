@@ -200,8 +200,8 @@ class Scenario:
             "INSERT INTO adlist (address, enabled, type) VALUES ('%s', 1, %d);" % (url, kind) for url, kind in lists)
         self.sql_once(sql)
         _, out = self.once(["-g"], extra_env=extra_env, network=network)
-        if "Done." not in out:
-            raise Failure("the seeding update did not finish:\n" + out)
+        if "Done." not in out or "[✗]" in out:
+            raise Failure("the seeding update did not load every list:\n" + out)
         return out
 
     def start(self, network=None, extra_env=None):
@@ -257,7 +257,13 @@ class Pihole:
         return docker("inspect", "-f", template, self.name).stdout.strip()
 
     def resolve(self, name):
-        rcode, addresses = dns_query(*self.dns, name)
+        for attempt in (1, 2):
+            try:
+                rcode, addresses = dns_query(*self.dns, name)
+                break
+            except OSError as e:
+                if attempt == 2:
+                    raise Failure("no DNS answer from %s for %s, asked twice: %s" % (self.name, name, e)) from None
         return addresses[0] if rcode == 0 and addresses else "rcode %d" % rcode
 
     def wait_answer(self, name, want, timeout=30):

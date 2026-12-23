@@ -161,7 +161,7 @@ def _answer(query):
 
 
 class DnsServer:
-    """UDP and TCP on one port of `address`."""
+    """UDP on a port of `address`. The answers are far too small for anyone to come back over TCP."""
 
     def __init__(self, address):
         class Udp(socketserver.BaseRequestHandler):
@@ -169,41 +169,16 @@ class DnsServer:
                 data, sock = self.request
                 sock.sendto(_answer(data), self.client_address)
 
-        class Tcp(socketserver.BaseRequestHandler):
-            def handle(self):
-                self.request.settimeout(10)
-                f = self.request.makefile("rb")
-                while True:
-                    size = f.read(2)
-                    if len(size) < 2:
-                        return
-                    reply = _answer(f.read(struct.unpack(">H", size)[0]))
-                    self.request.sendall(struct.pack(">H", len(reply)) + reply)
-
-        class U(socketserver.ThreadingUDPServer):
+        class Server(socketserver.ThreadingUDPServer):
             daemon_threads = True
 
-        class T(socketserver.ThreadingTCPServer):
-            daemon_threads = True
-
-        for attempt in range(20):
-            tcp = T((address, 0), Tcp)
-            try:
-                udp = U((address, tcp.server_address[1]), Udp)
-                break
-            except OSError:
-                tcp.server_close()
-                if attempt == 19:
-                    raise
-        self.port = tcp.server_address[1]
-        self.servers = (tcp, udp)
-        for s in self.servers:
-            threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.server = Server((address, 0), Udp)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self):
-        for s in self.servers:
-            s.shutdown()
-            s.server_close()
+        self.server.shutdown()
+        self.server.server_close()
 
 
 def dns_query(server, port, name, timeout=2.0):
