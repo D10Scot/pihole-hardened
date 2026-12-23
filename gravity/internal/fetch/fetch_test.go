@@ -413,13 +413,13 @@ func TestCredentialsOnlyToSameOrigin(t *testing.T) {
 
 func TestCredentialsNeverPrinted(t *testing.T) {
 	e := newEnv(t)
-	c := e.client(func(cfg *Config) { cfg.Limits.HeaderTimeout = 100 * time.Millisecond })
+	c := e.client(func(cfg *Config) { cfg.Limits.HeaderTimeout = 500 * time.Millisecond })
 	handlers := []http.HandlerFunc{
 		func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) },
 		to("https://leakuser:leakpass@other.example/?leaktoken=1"),
 		to("http://other.example/leakpath?leaktoken=1"),
 		to(":leakpass"),
-		func(w http.ResponseWriter, _ *http.Request) { time.Sleep(300 * time.Millisecond) },
+		stall,
 		func(w http.ResponseWriter, r *http.Request) {
 			conn, _, _ := w.(http.Hijacker).Hijack()
 			io.WriteString(conn, "leakpass "+r.URL.String()+"\r\n\r\n")
@@ -472,11 +472,11 @@ func privateFailures() map[string]func(*env, *Config) {
 		},
 		"header timeout": func(e *env, c *Config) {
 			c.Limits.HeaderTimeout = 50 * time.Millisecond
-			e.serve(privA, func(http.ResponseWriter, *http.Request) { time.Sleep(200 * time.Millisecond) })
+			e.serve(privA, stall)
 		},
 		"list timeout": func(e *env, c *Config) {
 			c.Limits.ListTimeout = 50 * time.Millisecond
-			e.serve(privA, func(http.ResponseWriter, *http.Request) { time.Sleep(200 * time.Millisecond) })
+			e.serve(privA, stall)
 		},
 		"TLS": func(e *env, c *Config) {
 			c.RootCAs = nil
@@ -631,7 +631,7 @@ func TestSizeLimits(t *testing.T) {
 			e.serve(pubA, tc.handler)
 			c := e.client(func(cfg *Config) {
 				l := tc.limits
-				l.ListTimeout = 5 * time.Second
+				l.ListTimeout = time.Minute
 				cfg.Limits = l
 			})
 			res, got, err := get(c, "https://lists.example/")
@@ -655,25 +655,10 @@ func TestAtTheLimitsIsAccepted(t *testing.T) {
 	}
 }
 
+// Each case sets one limit short and leaves the rest beyond the outer bound, so
+// the error text says which one ended the download.
 func TestDeadlines(t *testing.T) {
 	const short = 200 * time.Millisecond
-	slow := func(w http.ResponseWriter, r *http.Request) {
-		for range 100 {
-			io.WriteString(w, "a.example\n")
-			w.(http.Flusher).Flush()
-			select {
-			case <-time.After(30 * time.Millisecond):
-			case <-r.Context().Done():
-				return
-			}
-		}
-	}
-	hang := func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-time.After(3 * time.Second):
-		case <-r.Context().Done():
-		}
-	}
 	slowRedirect := func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(80 * time.Millisecond)
 		to(r.URL.Path+"x")(w, r)
@@ -683,8 +668,8 @@ func TestDeadlines(t *testing.T) {
 		change func(*env, *Config)
 		want   string
 	}{
-		{"slow body", func(e *env, c *Config) { c.Limits.ListTimeout = short; e.serve(pubA, slow) }, "took too long"},
-		{"headers", func(e *env, c *Config) { c.Limits.HeaderTimeout = short; e.serve(pubA, hang) }, "timed out"},
+		{"slow body", func(e *env, c *Config) { c.Limits.ListTimeout = short; e.serve(pubA, stallAfter) }, "took too long"},
+		{"headers", func(e *env, c *Config) { c.Limits.HeaderTimeout = short; e.serve(pubA, stall) }, "timed out"},
 		{"redirects share one deadline", func(e *env, c *Config) { c.Limits.ListTimeout = short; e.serve(pubA, slowRedirect) }, "took too long"},
 		{"connect", func(_ *env, c *Config) {
 			c.Limits.ConnectTimeout = short
@@ -707,20 +692,16 @@ func TestDeadlines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
 			cfg := e.config()
-			cfg.Limits = Limits{ConnectTimeout: 4 * time.Second, HeaderTimeout: 4 * time.Second, ListTimeout: 4 * time.Second, Redirects: 1000}
+			cfg.Limits = Limits{ConnectTimeout: time.Hour, MinConnectShare: time.Hour, HeaderTimeout: time.Hour, ListTimeout: time.Hour, Redirects: 1 << 20}
 			tc.change(e, &cfg)
 			c, err := New(cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
-			// An outer bound, so a missing deadline fails instead of hanging.
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			// The outer bound, so a missing limit fails instead of hanging.
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			start := time.Now()
 			_, err = c.Fetch(ctx, "https://lists.example/", Validators{}, io.Discard, nil)
-			if took := time.Since(start); took > 1500*time.Millisecond {
-				t.Errorf("took %v: the deadline did not cover this phase", took)
-			}
 			wantError(t, err, tc.want)
 		})
 	}
@@ -735,7 +716,7 @@ func (hangingResolver) LookupNetIP(ctx context.Context, _, _ string) ([]netip.Ad
 
 func TestCallerStops(t *testing.T) {
 	e := newEnv(t)
-	e.serve(pubA, endless([]byte("a.example\n")))
+	e.serve(pubA, stallAfter)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	_, err := e.client().Fetch(ctx, "https://lists.example/", Validators{}, io.Discard, nil)

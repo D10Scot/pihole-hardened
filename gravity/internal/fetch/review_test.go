@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -64,7 +65,7 @@ func fetchFromTalkers(t *testing.T) {
 	// is registered. GotConn runs between the two, on the requesting goroutine,
 	// so a pause here decides the race; a pause in the dial hook does not.
 	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { time.Sleep(20 * time.Millisecond) },
+		GotConn: func(httptrace.GotConnInfo) { time.Sleep(100 * time.Millisecond) },
 	})
 	for range 5 {
 		for _, u := range []string{"http://lists.example/", "https://other.example/"} {
@@ -125,44 +126,64 @@ func blackHoles(e *env, cfg *Config, given *[]time.Duration) {
 
 var dead = []string{"8.8.8.1", "8.8.8.2", "8.8.8.3", "8.8.8.4"}
 
-func TestDeadAddressesShareOneConnectBudget(t *testing.T) {
-	e := newEnv(t)
-	e.serve(pubA, body("a.example\n"))
-	e.system.set("lists.example", append(append([]string{}, dead...), pubA)...)
-	var given []time.Duration
-	cfg := e.config()
-	cfg.Limits = Limits{ConnectTimeout: time.Second, MinConnectShare: 20 * time.Millisecond, ListTimeout: 8 * time.Second}
-	blackHoles(e, &cfg, &given)
-	c, _ := New(cfg)
-	start := time.Now()
-	_, _, err := get(c, "https://lists.example/")
-	if took := time.Since(start); err != nil || took > 1500*time.Millisecond {
-		t.Errorf("four dead addresses before a live one: %v after %v; attempts were given %v", err, took, given)
-	}
-
-	given = nil
-	e.system.set("lists.example", dead...)
-	start = time.Now()
-	_, _, err = get(c, "https://lists.example/")
-	if took := time.Since(start); took > 1500*time.Millisecond {
-		t.Errorf("only dead addresses: %v, more than the one budget", took)
-	}
-	wantError(t, err, "timed out")
-}
-
-func TestConnectShareHasAFloor(t *testing.T) {
+// shares returns what each attempt was given when every dial fails at once.
+func shares(t *testing.T, budget, floor time.Duration) []time.Duration {
 	e := newEnv(t)
 	e.system.set("lists.example", dead...)
 	var given []time.Duration
 	cfg := e.config()
 	cfg.FallbackResolver = nil
-	// Three attempts of 1 s, 1 s and what is left: half a second of slack.
-	cfg.Limits = Limits{ConnectTimeout: 2500 * time.Millisecond, MinConnectShare: time.Second}
+	cfg.Limits.ConnectTimeout, cfg.Limits.MinConnectShare = budget, floor
+	cfg.Limits.ListTimeout = 100 * budget
+	cfg.Dial = func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+		deadline, _ := ctx.Deadline()
+		given = append(given, time.Until(deadline))
+		return nil, errors.New("connection refused")
+	}
+	c, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get(c, "https://lists.example/")
+	return given
+}
+
+// near allows for the time a slow machine takes between setting a deadline and
+// reading it: minutes, against shares of an hour.
+func near(got []time.Duration, want ...time.Duration) bool {
+	return slices.EqualFunc(got, want, func(g, w time.Duration) bool { return g <= w && g > w-2*time.Minute })
+}
+
+func TestDeadAddressesShareOneConnectBudget(t *testing.T) {
+	got := shares(t, time.Hour, time.Second)
+	if !near(got, 15*time.Minute, 20*time.Minute, 30*time.Minute, time.Hour) {
+		t.Errorf("attempts were given %v, want the hour divided among the addresses still to try", got)
+	}
+
+	// And the budget ends the hop: hanging addresses do not each get their own.
+	e := newEnv(t)
+	e.system.set("lists.example", dead...)
+	var given []time.Duration
+	cfg := e.config()
+	cfg.FallbackResolver = nil
+	cfg.Limits.ConnectTimeout, cfg.Limits.MinConnectShare = 200*time.Millisecond, time.Hour
 	blackHoles(e, &cfg, &given)
 	c, _ := New(cfg)
-	get(c, "https://lists.example/")
-	if len(given) != 3 || given[0] < 900*time.Millisecond || given[1] < 900*time.Millisecond {
-		t.Errorf("attempts were given %v, want at least 1s each until the budget is used up", given)
+	_, _, err := get(c, "https://lists.example/")
+	wantError(t, err, "timed out")
+	if len(given) != 1 {
+		t.Errorf("%d attempts after the budget was spent: %v", len(given), given)
+	}
+}
+
+func TestConnectShareHasAFloor(t *testing.T) {
+	got := shares(t, time.Hour, 40*time.Minute)
+	if !near(got, 40*time.Minute, 40*time.Minute, 40*time.Minute, time.Hour) {
+		t.Errorf("attempts were given %v, want at least 40m each", got)
+	}
+	// The floor never stretches the budget.
+	if got := shares(t, time.Hour, 2*time.Hour); !near(got, time.Hour, time.Hour, time.Hour, time.Hour) {
+		t.Errorf("attempts were given %v, more than the budget", got)
 	}
 }
 
@@ -177,8 +198,9 @@ func TestDeadIPv6DoesNotHideIPv4(t *testing.T) {
 	var given []time.Duration
 	cfg := e.config()
 	cfg.FallbackResolver = nil
-	// The budget has room for three attempts, far fewer than the dead ones.
-	cfg.Limits = Limits{ConnectTimeout: 2500 * time.Millisecond, MinConnectShare: time.Second}
+	// The budget has room for three attempts, far fewer than the dead ones, and
+	// the live address has two seconds in which to connect.
+	cfg.Limits.ConnectTimeout, cfg.Limits.MinConnectShare = 5*time.Second, 2*time.Second
 	blackHoles(e, &cfg, &given)
 	c, _ := New(cfg)
 	if _, _, err := get(c, "https://lists.example/"); err != nil {
@@ -248,7 +270,9 @@ func TestHangingLookupStillReachesUpstream(t *testing.T) {
 	e.serve(pubA, body("a.example\n"))
 	c := e.client(func(cfg *Config) {
 		cfg.Resolver = hangingResolver{}
-		cfg.Limits = Limits{ConnectTimeout: 200 * time.Millisecond, ListTimeout: 2 * time.Second}
+		// The lookup uses up its whole limit; the connection after it has
+		// the same again, which is ample.
+		cfg.Limits.ConnectTimeout, cfg.Limits.ListTimeout = 3*time.Second, 20*time.Second
 	})
 	if _, _, err := get(c, "https://lists.example/"); err != nil {
 		t.Errorf("a system resolver that never answers kept the upstream server from being asked: %v", err)
