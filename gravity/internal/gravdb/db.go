@@ -61,6 +61,8 @@ type Config struct {
 	SQL fs.FS
 	// Free returns the free bytes of the volume holding dir. Nil means statfs.
 	Free func(dir string) (uint64, error)
+	// MaxDatabase is the largest indexed database a list may lead to. Zero means 1 GiB.
+	MaxDatabase int64
 }
 
 // DB is one gravity database directory.
@@ -68,6 +70,7 @@ type DB struct {
 	dir, tmpDir string
 	runner      ftl.Runner
 	free        func(string) (uint64, error)
+	maxDatabase int64
 
 	template, copyScript, resyncScript string
 	migrations                         map[int]string
@@ -80,7 +83,8 @@ type DB struct {
 
 // New reads and checks the scripts. It touches nothing on disk.
 func New(cfg Config) (*DB, error) {
-	d := &DB{dir: cfg.Dir, tmpDir: cfg.TmpDir, runner: cfg.FTL, free: cfg.Free, limits: defaultLimits}
+	d := &DB{dir: cfg.Dir, tmpDir: cfg.TmpDir, runner: cfg.FTL, free: cfg.Free, limits: defaultLimits,
+		maxDatabase: cfg.MaxDatabase}
 	if d.tmpDir == "" {
 		d.tmpDir = filepath.Join(d.dir, "gravity_tmp")
 	}

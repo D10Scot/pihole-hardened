@@ -357,45 +357,23 @@ func FuzzUpstreamName(f *testing.F) {
 	})
 }
 
-// The count recorded with a copy comes back with it, and a damaged one costs the count only, not the copy.
-func TestRecordedNameCount(t *testing.T) {
+// The estimate recorded with a copy comes back with it, also when it is zero.
+func TestRecordedEstimate(t *testing.T) {
 	c, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := func() {
+	for _, estimate := range []int64{0, 7} {
 		f, err := c.NewTemp(1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = f.WriteString("a.example\n")
 		f.Close()
-		if err := c.Store(1, addressA, f.Name(), "", "", 7); err != nil {
+		if err := c.Store(1, addressA, f.Name(), "", "", estimate); err != nil {
 			t.Fatal(err)
 		}
-	}
-	store()
-	if e, err := c.Load(1, addressA); err != nil || !e.Counted || e.Names != 7 {
-		t.Fatalf("%+v, %v", e, err)
-	}
-	for _, damaged := range []string{`"seven"`, `-1`, `1e99`, `7.5`, `{}`, `null`} {
-		store()
-		meta, err := os.ReadFile(c.metaPath(1))
-		if err != nil {
-			t.Fatal(err)
-		}
-		changed := strings.Replace(string(meta), `"names":7`, `"names":`+damaged, 1)
-		if changed == string(meta) {
-			t.Fatalf("no count in %s", meta)
-		}
-		if err := os.Chmod(c.metaPath(1), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(c.metaPath(1), []byte(changed), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if e, err := c.Load(1, addressA); err != nil || e.Counted {
-			t.Errorf("count %s: %+v, %v", damaged, e, err)
+		if e, err := c.Load(1, addressA); err != nil || !e.Recorded || e.Estimate != estimate {
+			t.Errorf("stored %d: %+v, %v", estimate, e, err)
 		}
 	}
 }

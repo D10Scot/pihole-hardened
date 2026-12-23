@@ -277,7 +277,9 @@ func (c *Client) fetch(ctx context.Context, st *state, rawURL string, v Validato
 		switch {
 		case resp.StatusCode == http.StatusOK:
 			res.Status = Modified
-			return res, c.body(ctx, &res, resp, dst, spaceCheck)
+			// Two statements: body writes to res, and the order within one is not specified.
+			err := c.body(ctx, &res, resp, dst, spaceCheck)
+			return res, err
 		case resp.StatusCode == http.StatusNotModified && conditional:
 			res.Status = NotModified
 			if res.ETag == "" {

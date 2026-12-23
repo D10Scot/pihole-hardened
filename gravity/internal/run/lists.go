@@ -78,7 +78,12 @@ func (u *update) download(ctx, downloads context.Context, l gravdb.List, have ca
 	closeErr := temp.Close()
 	switch {
 	case errors.Is(fetchErr, gravdb.ErrNoSpace):
-		return fmt.Errorf("downloading a list: %w", gravdb.ErrNoSpace)
+		// Without the download the reserve may be free again, and then only this list is short of space.
+		discard(temp.Name())
+		if err := u.cfg.DB.CheckSpace(0); err != nil {
+			return fmt.Errorf("downloading a list: %w", err)
+		}
+		u.out.Line("  [✗] Status: %v", fetchErr)
 	case ctx.Err() != nil:
 		return fmt.Errorf("the run was stopped: %w", ctx.Err())
 	case fetchErr != nil:
@@ -92,8 +97,14 @@ func (u *update) download(ctx, downloads context.Context, l gravdb.List, have ca
 	default:
 		return u.modified(ctx, l, have, temp.Name(), res)
 	}
+	// The copy has to fit in the space that is left without what was downloaded.
+	discard(temp.Name())
 	return u.fallBack(ctx, l, have)
 }
+
+// discard removes a download that is not going to be used, at once, to give back its space. What is left of it is
+// removed again at the end of the run.
+func discard(path string) { _ = os.Remove(path) }
 
 func (u *update) unchanged(ctx context.Context, l gravdb.List, have cached) error {
 	u.out.Line("  [✓] Status: No changes detected")
@@ -181,6 +192,7 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 		return err
 	}
 	if fresh.failed != nil {
+		discard(file)
 		return u.fallBack(ctx, l, have)
 	}
 	// An empty reply must not push out a copy that still has names.
@@ -194,6 +206,7 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 			return u.keepCopy(ctx, l)
 		}
 		if old.Names() > 0 {
+			discard(file)
 			u.out.Line("  [i] Received a list without any domain")
 			return u.useCopy(ctx, l, have.Path)
 		}
@@ -206,11 +219,10 @@ func (u *update) modified(ctx context.Context, l gravdb.List, have cached, file 
 		u.out.Line("  [i] List has been updated")
 	}
 	u.report.Downloaded++
-	names := fresh.counts.Names()
 	if err := u.parse(ctx, l, file, status, res.Private); err != nil {
 		return err
 	}
-	if err := u.cache.Store(int64(l.ID), l.Address, file, res.ETag, res.LastModified, names); err != nil {
+	if err := u.cache.Store(int64(l.ID), l.Address, file, res.ETag, res.LastModified, fresh.counts.Estimate); err != nil {
 		u.out.Line("  [i] Warning: could not keep a copy of the list: %v", err)
 	}
 	return nil

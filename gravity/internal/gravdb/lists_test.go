@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -112,11 +113,11 @@ func TestAbpAndAllowlists(t *testing.T) {
 	blockFile := listFile(t, "a.example\n||abp.example^\n0.0.0.0 hosts.example\n<b>\n")
 	allowFile := listFile(t, "good.example\n@@||abpallow.example^\n")
 	c, err := u.CheckList(bg, block, blockFile, 0)
-	if err != nil || c != (Counts{Exact: 2, ABP: 1, Invalid: 1}) {
+	if err != nil || uncosted(c) != (Counts{Exact: 2, ABP: 1, Invalid: 1}) {
 		t.Fatalf("CheckList = %+v, %v", c, err)
 	}
 	c, err = u.CheckList(bg, allow, allowFile, 0)
-	if err != nil || c != (Counts{Exact: 1, ABP: 1}) {
+	if err != nil || uncosted(c) != (Counts{Exact: 1, ABP: 1}) {
 		t.Fatalf("CheckList of the allow list = %+v, %v", c, err)
 	}
 	for l, file := range map[List]string{block: blockFile, allow: allowFile} {
@@ -247,33 +248,82 @@ func TestOversizedListFailsOnlyThatList(t *testing.T) {
 	}
 }
 
-func TestSizeEstimate(t *testing.T) {
+// TestEstimate (R13). The numbers are written out, so that a change of the formula shows.
+func TestEstimate(t *testing.T) {
 	t.Parallel()
-	// Twice (file bytes + 12 per name), on top of twice the database so far.
-	const g = 1 << 30
 	for _, c := range []struct {
-		database, list int64
-		names          int
-		want           error
+		size        int64
+		wide, names int
+		want        int64
 	}{
-		// Bytes that no name accounts for cost nothing; 2^20 names of up to 261 bytes and their rows.
-		{0, g, 0, nil}, {g / 2, g, 0, nil}, {g/2 - 273<<20, g, 1 << 20, nil}, {g/2 - 273<<20 + 1, g, 1 << 20, ErrDatabaseTooLarge},
-		{g / 4, g/4 - 12<<20, 1 << 20, nil}, {g / 4, g/4 - 12<<20 + 1, 1 << 20, ErrDatabaseTooLarge}, {0, 0, MaxNames, nil}, {0, 0, MaxNames + 1, ErrTooManyNames},
+		{1000, 0, 0, 0},
+		{1000, 0, 10, 2 * (1000 + 400)},
+		// Punycode is longer than what the file holds.
+		{1000, 3, 10, 2 * (1000 + 783 + 400)},
+		// No name is longer than the parser takes: padding costs nothing.
+		{1 << 30, 0, 10, 2 * (2610 + 400)},
+		{1 << 30, 1 << 30, math.MaxInt, MaxEstimate},
 	} {
-		if err := fits(c.database, c.list, c.names, 0); !errors.Is(err, c.want) {
-			t.Errorf("fits(%d, %d, %d) = %v, want %v", c.database, c.list, c.names, err, c.want)
+		if got := Estimate(c.size, c.wide, c.names); got != c.want {
+			t.Errorf("Estimate(%d, %d, %d) = %d, want %d", c.size, c.wide, c.names, got, c.want)
 		}
 	}
 }
 
-// What is reserved for the lists still to come counts like the list itself.
-func TestReservedRoomCounts(t *testing.T) {
-	const g = 1 << 30
-	if err := fits(g/4, 100, 1, g/2-Estimate(100, 1)); err != nil {
-		t.Errorf("just fitting: %v", err)
+func TestFileEstimate(t *testing.T) {
+	t.Parallel()
+	// Two words outside ASCII, one of them in a comment; the long line is one word.
+	content := "a.example ü.example\r\n# é\n" + strings.Repeat("z", 100_000) + "\n"
+	file := listFile(t, content)
+	if got, err := FileEstimate(file, 1000); err != nil || got != Estimate(int64(len(content)), 2, 1000) {
+		t.Errorf("FileEstimate = %d, %v", got, err)
 	}
-	if err := fits(g/4, 100, 1, g/2-Estimate(100, 1)+1); !errors.Is(err, ErrDatabaseTooLarge) {
-		t.Errorf("one byte over with the reservation: %v", err)
+	// A directory opens and cannot be read.
+	dir := t.TempDir()
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := FileEstimate(dir, 1000); err != nil || got != Estimate(info.Size(), 1000, 1000) {
+		t.Errorf("unreadable: %d, %v", got, err)
+	}
+	if got, err := FileEstimate(file+".none", 1000); err == nil || got != 0 {
+		t.Errorf("missing: %d, %v", got, err)
+	}
+}
+
+// The size limit and the space on the volume both leave room for the lists still to come.
+func TestFits(t *testing.T) {
+	t.Parallel()
+	const g, m = 1 << 30, 1 << 20
+	d := newDB(t, t.TempDir())
+	free := uint64(1 << 62)
+	d.free = func(string) (uint64, error) { return free, nil }
+	for _, c := range []struct {
+		database, estimate int64
+		names              int
+		reserved           int64
+		free               uint64
+		want               error
+	}{
+		{g / 4, g / 2, 1, 0, 1 << 62, nil},
+		{g / 4, g/2 + 1, 1, 0, 1 << 62, ErrDatabaseTooLarge},
+		{g / 4, g / 4, 1, g / 4, 1 << 62, nil},
+		{g / 4, g / 4, 1, g/4 + 1, 1 << 62, ErrDatabaseTooLarge},
+		{0, 0, MaxNames, 0, 1 << 62, nil},
+		{0, 0, MaxNames + 1, 0, 1 << 62, ErrTooManyNames},
+		// Twice the database, and three quarters of each estimate and the same again: the rows and their indexing.
+		{10 * m, 4 * m, 1, 2 * m, Reserve + 29*m, nil},
+		{10 * m, 4 * m, 1, 2 * m, Reserve + 29*m - 1, ErrNoSpace},
+	} {
+		free = c.free
+		if err := d.fits(c.database, c.estimate, c.names, c.reserved); !errors.Is(err, c.want) {
+			t.Errorf("fits(%+v) = %v", c, err)
+		}
+	}
+	d.maxDatabase = 100
+	if err := d.fits(0, 101, 1, 0); !errors.Is(err, ErrDatabaseTooLarge) {
+		t.Errorf("over a configured limit: %v", err)
 	}
 }
 
@@ -314,4 +364,10 @@ func TestCreateOnSmallVolume(t *testing.T) {
 	if created, err := d.Create(bg, lockDB(t, d)); !created || err != nil {
 		t.Fatalf("Create = %v, %v", created, err)
 	}
+}
+
+// uncosted is counts without the estimate, which has a test of its own.
+func uncosted(c Counts) Counts {
+	c.Estimate = 0
+	return c
 }

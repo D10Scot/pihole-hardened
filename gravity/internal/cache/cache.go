@@ -52,17 +52,8 @@ type metadata struct {
 	ETag          string `json:"etag,omitempty"`
 	LastModified  string `json:"last_modified,omitempty"`
 	ContentSHA256 string `json:"content_sha256"`
-	// Names is how many names the parser accepted from the content. It is read leniently: a damaged one must not
-	// lose the copy.
-	Names json.RawMessage `json:"names,omitempty"`
-}
-
-// counted reads a recorded name count. ok is false if there is none that can be true.
-func counted(raw json.RawMessage) (names int, ok bool) {
-	if json.Unmarshal(raw, &names) != nil || names < 0 || string(raw) == "null" {
-		return 0, false
-	}
-	return names, true
+	// Estimate is what the content was taken to add to the database when it was stored.
+	Estimate *int64 `json:"estimate,omitempty"`
 }
 
 // Entry is a verified copy.
@@ -73,9 +64,9 @@ type Entry struct {
 	Imported     bool
 	etag         string
 	lastModified string
-	// Names is how many names the parser accepted when the copy was stored, if Counted.
-	Names   int
-	Counted bool
+	// Estimate is what the copy was taken to add to the database when it was stored, if Recorded.
+	Estimate int64
+	Recorded bool
 }
 
 // Validators returns what a conditional request should send. Forcing an update
@@ -186,7 +177,9 @@ func (c *Cache) loadOwn(id int64, address string) (Entry, bool) {
 		return Entry{}, false
 	}
 	e := Entry{Path: c.contentPath(id), SHA256: h, etag: m.ETag, lastModified: m.LastModified}
-	e.Names, e.Counted = counted(m.Names)
+	if m.Estimate != nil {
+		e.Estimate, e.Recorded = *m.Estimate, true
+	}
 	return e, true
 }
 
@@ -203,7 +196,7 @@ func (c *Cache) NewTemp(id int64) (*os.File, error) {
 // files for that id. Both files are on disk before either is renamed, which
 // leaves the two renames as the only window in which a crash gives hashes that
 // do not match; Load treats that as no copy.
-func (c *Cache) Store(id int64, address, tempPath, etag, lastModified string, names int) error {
+func (c *Cache) Store(id int64, address, tempPath, etag, lastModified string, estimate int64) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
@@ -217,7 +210,7 @@ func (c *Cache) Store(id int64, address, tempPath, etag, lastModified string, na
 		return err
 	}
 	data, err := json.Marshal(metadata{AddressSHA256: sum(address), ETag: etag, LastModified: lastModified,
-		ContentSHA256: h, Names: json.RawMessage(strconv.Itoa(names))})
+		ContentSHA256: h, Estimate: &estimate})
 	if err != nil {
 		return err
 	}

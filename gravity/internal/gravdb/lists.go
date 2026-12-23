@@ -216,7 +216,11 @@ func (u *Update) Failed(ctx context.Context, l List) error {
 }
 
 // Counts is what FTL's parser finds in a file.
-type Counts struct{ Exact, ABP, Invalid int }
+type Counts struct {
+	Exact, ABP, Invalid int
+	// Estimate is what the list is taken to add to the indexed database, by the measure of Estimate.
+	Estimate int64
+}
 
 // Names is how many rows the file would add.
 func (c Counts) Names() int { return c.Exact + c.ABP }
@@ -227,8 +231,7 @@ var summary = regexp.MustCompile(`Parsed (\d+) exact domains and (\d+) ABP-style
 // CheckList runs FTL's parser over a file without a database. An error means this file must not be used: it crashed
 // or failed the parser, or is too large. It does not abort the run.
 func (u *Update) CheckList(ctx context.Context, l List, file string, reserved int64) (Counts, error) {
-	info, err := regularFile(file)
-	if err != nil {
+	if _, err := regularFile(file); err != nil {
 		return Counts{}, err
 	}
 	// The parser prints a line for every name it rejects; only the last line matters.
@@ -253,7 +256,10 @@ func (u *Update) CheckList(ctx context.Context, l List, file string, reserved in
 	if err != nil {
 		return c, err
 	}
-	return c, fits(database.Size(), info.Size(), c.Names(), reserved)
+	if c.Estimate, err = FileEstimate(file, c.Names()); err != nil {
+		return c, err
+	}
+	return c, u.db.fits(database.Size(), c.Estimate, c.Names(), reserved)
 }
 
 // Source names the list to the parser. The real address is never passed: it may hold credentials.

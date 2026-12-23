@@ -149,7 +149,7 @@ func TestSIGTERMWhileTheSettingIsRead(t *testing.T) {
 	marks := t.TempDir()
 	reading, started := filepath.Join(marks, "reading"), filepath.Join(marks, "started")
 	f.a.ftl = scriptFTL(t, `[ "$1" = no-daemon ] && { : > `+started+`; exit 0; }
-[ "$1" = --config ] && { : > `+reading+`; exec sleep 30; }`)
+[ "$1" = --config ] && { echo asked >> `+reading+`; exec sleep 30; }`)
 	// Without pihole.toml the variable would be read instead of asking FTL.
 	f.setenv("FTLCONF_files_gravity", "")
 	p := f.command(testConfig{}, "start").start(t)
@@ -161,12 +161,17 @@ func TestSIGTERMWhileTheSettingIsRead(t *testing.T) {
 	if code := p.wait(t, 9*time.Second); code != 0 {
 		t.Errorf("exit %d, want 0:\n%s", code, p.text())
 	}
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(2 * time.Second)
+	// A first update started all the same would ask for the setting too.
+	asked, err := os.ReadFile(reading)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(asked), "asked"); n != 1 {
+		t.Errorf("the setting was asked for %d times, want once: a first update was started:\n%s", n, p.text())
+	}
 	if exists(started) {
 		t.Errorf("FTL was started after the stop request:\n%s", p.text())
-	}
-	if strings.Contains(p.text(), "Neutrino") {
-		t.Errorf("a first update was started for a container that is going away:\n%s", p.text())
 	}
 }
 

@@ -401,14 +401,8 @@ func TestFilesGravityElsewhereFails(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(f.a.dir, "pihole.toml"), []byte(toml), 0o640); err != nil {
 			t.Fatal(err)
 		}
-		// FTL reads /etc/pihole/pihole.toml wherever the fixture's directory is.
-		if err := os.MkdirAll("/etc/pihole", 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile("/etc/pihole/pihole.toml", []byte(toml), 0o640); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.Remove("/etc/pihole/pihole.toml") })
+		// FTL reads /etc/pihole/pihole.toml wherever the fixture's directory is, so a stand-in answers for this file.
+		f.a.ftl = scriptFTL(t, `[ "$1 $3" = "--config files.gravity" ] && { echo /srv/other.db; exit 0; }`)
 		refused(t, f)
 	})
 }

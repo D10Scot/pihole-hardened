@@ -433,18 +433,14 @@ func TestFirstUpstream(t *testing.T) {
 		f := newFixture(t)
 		f.setenv("FTLCONF_dns_upstreams", c.env)
 		if c.toml != "" {
-			// FTL reads /etc/pihole wherever the fixture's directory is; the program only asks whether it is there.
-			for _, dir := range []string{f.a.dir, "/etc/pihole"} {
-				if err := os.MkdirAll(dir, 0o750); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(dir, "pihole.toml"), []byte(c.toml), 0o640); err != nil {
-					t.Fatal(err)
-				}
+			// FTL reads /etc/pihole wherever the fixture's directory is, so a stand-in answers as FTL would for this
+			// file. The program itself only asks whether the file is there.
+			if err := os.WriteFile(filepath.Join(f.a.dir, "pihole.toml"), []byte(c.toml), 0o640); err != nil {
+				t.Fatal(err)
 			}
+			f.a.ftl = scriptFTL(t, `[ "$1 $3" = "--config dns.upstreams" ] && { echo "[ 9.9.9.9#5353, 1.1.1.1 ]"; exit 0; }`)
 		}
 		got, err := f.a.firstUpstream(context.Background())
-		_ = os.Remove("/etc/pihole/pihole.toml")
 		if err != nil || got != c.want {
 			t.Errorf("%s: %q, %v; want %q", name, got, err, c.want)
 		}

@@ -1,0 +1,300 @@
+package run
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/D10Scot/pihole-hardened/gravity/internal/cache"
+	"github.com/D10Scot/pihole-hardened/gravity/internal/fetch"
+	"github.com/D10Scot/pihole-hardened/gravity/internal/ftl"
+	"github.com/D10Scot/pihole-hardened/gravity/internal/gravdb"
+)
+
+// These runs use the real database, parser and lists cache; only the servers are made up.
+
+// served answers each address with its body, or as told.
+type served struct {
+	bodies    map[string]string
+	answers   map[string]fetch.Status
+	downloads map[string]error
+}
+
+func (s *served) Fetch(_ context.Context, address string, _ fetch.Validators, w io.Writer,
+	space func() error) (fetch.Result, error) {
+	if err := s.downloads[address]; err != nil {
+		return fetch.Result{}, err
+	}
+	if s.answers[address] == fetch.NotModified {
+		return fetch.Result{Status: fetch.NotModified}, nil
+	}
+	// As the real one does: space is looked at while the body is written.
+	for body := s.bodies[address]; body != ""; {
+		n := min(len(body), 1<<20)
+		if _, err := io.WriteString(w, body[:n]); err != nil {
+			return fetch.Result{}, err
+		}
+		if err := space(); err != nil {
+			return fetch.Result{}, fmt.Errorf("stopped: %w", err)
+		}
+		body = body[n:]
+	}
+	return fetch.Result{Status: fetch.Modified}, nil
+}
+
+type volume struct {
+	t       *testing.T
+	dir     string
+	binary  string
+	limit   int64
+	free    func(string) (uint64, error)
+	servers served
+	out     bytes.Buffer
+}
+
+// newVolume is a database with the given number of block lists, at the addresses l:1, l:2 and so on. dir may be "".
+func newVolume(t *testing.T, dir string, lists int) *volume {
+	t.Helper()
+	v := &volume{t: t, dir: dir, binary: os.Getenv("PIHOLE_FTL")}
+	if v.binary == "" {
+		v.binary = "/usr/local/bin/pihole-FTL"
+	}
+	if dir == "" {
+		v.dir = t.TempDir()
+	}
+	v.servers = served{bodies: map[string]string{}, answers: map[string]fetch.Status{}, downloads: map[string]error{}}
+	db := v.database()
+	lock, err := db.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := db.Create(context.Background(), lock); err != nil {
+		t.Fatal(err)
+	}
+	insert := "DELETE FROM adlist;"
+	for id := 1; id <= lists; id++ {
+		insert += fmt.Sprintf("INSERT INTO adlist (id, address) VALUES (%d, 'l:%d');", id, id)
+	}
+	v.sql(insert)
+	return v
+}
+
+func (v *volume) database() *gravdb.DB {
+	v.t.Helper()
+	db, err := gravdb.New(gravdb.Config{Dir: v.dir, FTL: ftl.Runner{Binary: v.binary}, SQL: os.DirFS("../../sql"),
+		Free: v.free, MaxDatabase: v.limit})
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	return db
+}
+
+func (v *volume) sql(query string) string {
+	v.t.Helper()
+	out, err := exec.Command(v.binary, "sqlite3", "-ni", filepath.Join(v.dir, "gravity.db"), query).CombinedOutput()
+	if err != nil {
+		v.t.Fatalf("%s: %v: %s", query, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// names is how many rows each list has in the database.
+func (v *volume) names(id int) string {
+	return v.sql(fmt.Sprintf("SELECT count(*) FROM gravity WHERE adlist_id = %d;", id))
+}
+
+func (v *volume) update() (Report, error) {
+	v.out.Reset()
+	return Update(context.Background(), Config{DB: Gravity(v.database()), Fetcher: &v.servers, Out: NewPrinter(&v.out),
+		OpenCache: func() (Cache, error) { return cache.Open(filepath.Join(v.dir, "listsCache")) }})
+}
+
+// used is the bytes in the files of the volume.
+func (v *volume) used() (used int64) {
+	_ = filepath.WalkDir(v.dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				used += info.Size()
+			}
+		}
+		return nil
+	})
+	return used
+}
+
+// forget removes the recorded estimate of a copy, as of one that has none.
+func (v *volume) forget(id int) {
+	v.t.Helper()
+	path := filepath.Join(v.dir, "listsCache", fmt.Sprintf("list.%d.json", id))
+	content, err := os.ReadFile(path)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(content, &meta); err != nil || meta["estimate"] == nil {
+		v.t.Fatalf("no estimate in %s: %v", content, err)
+	}
+	delete(meta, "estimate")
+	content, _ = json.Marshal(meta)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		v.t.Fatal(err)
+	}
+}
+
+// generated is a list of the kinds that are stored longer, or take more room, than their file suggests.
+func generated(random *rand.Rand, names int) string {
+	kind := random.IntN(6)
+	var b strings.Builder
+	for i := range names {
+		n := fmt.Sprintf("%x-%x", i, random.IntN(1<<20))
+		switch kind {
+		case 0:
+			fmt.Fprintf(&b, "%s.example\n", n)
+		case 1:
+			fmt.Fprintf(&b, "%s%s.㌖㌖.example\n", strings.Repeat("㍿", 1+random.IntN(8)), n)
+		case 2:
+			label := strings.Repeat("x", 60)
+			fmt.Fprintf(&b, "%.50s.%s.%s.%s.example\n", n+label, label, label, label)
+		case 3:
+			fmt.Fprintf(&b, "||%s.ü.example^\n", n)
+		case 4:
+			fmt.Fprintf(&b, "0.0.0.0 a%s.example b%s.example # c\n", n, n)
+		default:
+			fmt.Fprintf(&b, "# %s\n<junk> <junk>\n%s.example\n", strings.Repeat("comment ", random.IntN(100)), n)
+		}
+	}
+	return b.String()
+}
+
+// TestNoListCostsAnotherItsDomains (R13): for any lists that fitted in the run before, whatever one of them brings now,
+// no other loses its domains. The size limit is the least the old lists are sure to fit in.
+func TestNoListCostsAnotherItsDomains(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	for round := range 40 {
+		lists := 2 + random.IntN(3)
+		v := newVolume(t, "", lists)
+		empty, err := os.Stat(filepath.Join(v.dir, "gravity.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.limit = 2 * empty.Size()
+		for id := 1; id <= lists; id++ {
+			address := fmt.Sprintf("l:%d", id)
+			v.servers.bodies[address] = generated(random, 200+random.IntN(1500))
+			file := filepath.Join(t.TempDir(), "list")
+			if err := os.WriteFile(file, []byte(v.servers.bodies[address]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			v.limit += v.costOf(file)
+		}
+		if report, err := v.update(); err != nil || report.Downloaded != lists {
+			t.Fatalf("round %d, before: %+v, %v\n%s", round, report, err, v.out.String())
+		}
+		before := make([]string, lists+1)
+		for id := 1; id <= lists; id++ {
+			before[id] = v.names(id)
+			if random.IntN(3) == 0 {
+				v.forget(id)
+			}
+		}
+		changed := 1 + random.IntN(lists)
+		for id := 1; id <= lists; id++ {
+			address := fmt.Sprintf("l:%d", id)
+			switch {
+			case id == changed:
+				v.servers.bodies[address] = generated(random, random.IntN(4000))
+			case random.IntN(3) == 0:
+				v.servers.answers[address] = fetch.NotModified
+			case random.IntN(2) == 0:
+				v.servers.downloads[address] = errors.New("no")
+			}
+		}
+		report, err := v.update()
+		if err != nil {
+			t.Fatalf("round %d, list %d of %d changed: %+v, %v\n%s", round, changed, lists, report, err, v.out.String())
+		}
+		for id := 1; id <= lists; id++ {
+			if id != changed && v.names(id) != before[id] {
+				t.Fatalf("round %d: list %d has %s names, had %s, when list %d changed\n%s",
+					round, id, v.names(id), before[id], changed, v.out.String())
+			}
+		}
+	}
+}
+
+// costOf is the estimate of a file that holds only accepted names and what the parser skips.
+func (v *volume) costOf(file string) int64 {
+	v.t.Helper()
+	out, err := exec.Command(v.binary, "gravity", "checkList", file).CombinedOutput()
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	var exact, abp int
+	line := out[bytes.LastIndex(out, []byte("Parsed ")):]
+	if _, err := fmt.Sscanf(string(line), "Parsed %d exact domains and %d ABP-style", &exact, &abp); err != nil {
+		v.t.Fatalf("%s: %v", line, err)
+	}
+	cost, err := gravdb.FileEstimate(file, exact+abp)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	return cost
+}
+
+// TestGrownListOnASmallVolume (R13): a list that no longer fits on the volume fails alone, whether it is the check or
+// the download that runs out of space, and the run stops only without the reserve. GRAVITY_SMALLFS names a directory on
+// a volume of 112 MiB, for a run that asks the file system itself.
+func TestGrownListOnASmallVolume(t *testing.T) {
+	small := "a.example\nb.example\n"
+	for name, grown := range map[string]int{"refused by the check": 120_000, "download hits the reserve": 1_500_000} {
+		t.Run(name, func(t *testing.T) {
+			dir := os.Getenv("GRAVITY_SMALLFS")
+			if dir != "" {
+				var err error
+				if dir, err = os.MkdirTemp(dir, "volume"); err != nil {
+					t.Fatal(err)
+				}
+				defer os.RemoveAll(dir)
+			}
+			v := newVolume(t, dir, 3)
+			if dir == "" {
+				v.free = func(string) (uint64, error) { return uint64(max(0, 112<<20-v.used())), nil }
+			}
+			for _, address := range []string{"l:1", "l:2", "l:3"} {
+				v.servers.bodies[address] = small
+			}
+			if report, err := v.update(); err != nil || report.Downloaded != 3 {
+				t.Fatalf("before: %+v, %v\n%s", report, err, v.out.String())
+			}
+			var b strings.Builder
+			for i := range grown {
+				fmt.Fprintf(&b, "%x.grown.example\n", i)
+			}
+			v.servers.bodies["l:2"] = b.String()
+			report, err := v.update()
+			if err != nil || report.Cached != 1 || report.Downloaded != 2 || report.Failed != 0 {
+				t.Fatalf("%+v, %v\n%s", report, err, v.out.String())
+			}
+			for id := 1; id <= 3; id++ {
+				if v.names(id) != "2" {
+					t.Errorf("list %d has %s names, want 2\n%s", id, v.names(id), v.out.String())
+				}
+			}
+			copied, err := os.ReadFile(filepath.Join(v.dir, "listsCache", "list.2.domains"))
+			if err != nil || string(copied) != small {
+				t.Errorf("the good copy was replaced: %d bytes, %v", len(copied), err)
+			}
+		})
+	}
+}

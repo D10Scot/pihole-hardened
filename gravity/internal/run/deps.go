@@ -49,7 +49,7 @@ type Rebuild interface {
 type Cache interface {
 	Load(id int64, address string) (cache.Entry, error)
 	NewTemp(id int64) (*os.File, error)
-	Store(id int64, address, tempPath, etag, lastModified string, names int) error
+	Store(id int64, address, tempPath, etag, lastModified string, estimate int64) error
 	Prune(enabled map[int64]string) error
 	RemoveUnfinished() error
 }
