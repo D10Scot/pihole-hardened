@@ -43,6 +43,10 @@ func TestSchedulerTrustsOnlyARealSuccess(t *testing.T) {
 		"a time in the future": {func(f *fixture) {
 			f.sql("UPDATE info SET value = value + 86400 WHERE property = 'updated';")
 		}, true},
+		// Everything a success asks for is there, but FTL cannot use the database as it is.
+		"an older schema": {func(f *fixture) {
+			f.sql("UPDATE info SET value = '20' WHERE property = 'version';")
+		}, true},
 		"no list enabled": {func(f *fixture) {
 			f.sql("UPDATE adlist SET enabled = 0, status = 3;")
 		}, false},
