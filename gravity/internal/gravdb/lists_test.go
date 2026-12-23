@@ -317,8 +317,8 @@ func TestFits(t *testing.T) {
 		// This run takes 29 MiB; the next starts 16 MiB down, 21 up, and takes 39 and ten backups.
 		"new: next run fits":     {volume{free: r + 44*m, database: 10 * m, live: 20 * m, backup: m}, 4 * m, 1, fresh(2*m, m), nil},
 		"new: next run is short": {volume{free: r + 44*m - 1, database: 10 * m, live: 20 * m, backup: m}, 4 * m, 1, fresh(2*m, m), ErrNoSpace},
-		"new: this run fits":     {volume{free: r + 29*m, database: 10 * m, live: 35 * m, backup: m}, 4 * m, 1, fresh(2*m, m), nil},
-		"new: this run is short": {volume{free: r + 29*m - 1, database: 10 * m, live: 35 * m, backup: m}, 4 * m, 1, fresh(2*m, m), ErrNoSpace},
+		"new: this run fits":     {volume{free: r + 29*m, database: 10 * m, live: 40 * m, backup: m}, 4 * m, 1, fresh(2*m, m), nil},
+		"new: this run is short": {volume{free: r + 29*m - 1, database: 10 * m, live: 40 * m, backup: m}, 4 * m, 1, fresh(2*m, m), ErrNoSpace},
 		"copy: no next-run rule": {volume{free: r + 26*m, database: 10 * m, backup: m}, 4 * m, 1, copied(), nil},
 	} {
 		if err := d.fits(c.v, c.estimate, c.names, c.fresh); !errors.Is(err, c.want) {
