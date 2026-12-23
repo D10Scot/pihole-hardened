@@ -19,8 +19,8 @@ import (
 func (a *app) start() int {
 	// The signal mask belongs to the thread, and it is the thread that execs.
 	runtime.LockOSThread()
-	// Caught, not ignored: an exec puts a caught signal back to its default, for FTL. As PID 1 the kernel would
-	// otherwise discard a SIGTERM or, with Go's handler, this process would die from it at any point.
+	// As PID 1 the kernel would otherwise discard a SIGTERM or, with Go's handler, this process would die from it at
+	// any point. A SIGHUP, which reloads FTL, must not end the container just because FTL is not there yet.
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
@@ -106,9 +106,9 @@ func (a *app) waitForPrepare(stop <-chan os.Signal) (stopped bool) {
 }
 
 func (a *app) execFTL() int {
-	err := clearSignalMask()
+	err := defaultSignals()
 	if err != nil {
-		a.out.Line("  [i] Could not clear the signal mask: %v", err)
+		a.out.Line("  [i] Could not reset the signals: %v", err)
 	}
 	// The full path as argv[0]: FTL starts itself again by it.
 	err = syscall.Exec(a.ftl, []string{a.ftl, "no-daemon"}, a.environ)

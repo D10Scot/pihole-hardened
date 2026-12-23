@@ -157,6 +157,58 @@ func blockSignal(t *testing.T, sig syscall.Signal) {
 	t.Cleanup(func() { set(unblock); runtime.UnlockOSThread() })
 }
 
+// ignoreSignal has this process, and so every child it starts, ignore a signal that Go itself leaves alone. A shell's
+// trap cannot reach the real-time ones.
+func ignoreSignal(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	var before sigaction
+	if err := rtSigaction(int(sig), &sigaction{handler: 1}, &before); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := rtSigaction(int(sig), &before, nil); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// A musl-built container runtime starts the image with signal 34 ignored; FTL must not inherit that.
+func TestStartResetsAnIgnoredLibcSignal(t *testing.T) {
+	ignoreSignal(t, 34)
+	var now sigaction
+	if err := rtSigaction(34, nil, &now); err != nil || now.handler != 1 {
+		t.Fatalf("signal 34 is not ignored here, so this would prove nothing: handler %d, %v", now.handler, err)
+	}
+	f := newFixture(t)
+	stub, report := stubFTL(t)
+	f.a.ftl = stub
+	p := f.command(testConfig{}, "start").start(t)
+	t.Cleanup(func() { killAll(filepath.Dir(stub)); killAll(f.a.dir) })
+	f.expectStarted(stubReport(t, report))
+	p.wait(t, 30*time.Second)
+}
+
+// A SIGHUP asks a running FTL to reload. One that comes before FTL is there must not end the container.
+func TestSIGHUPDuringStart(t *testing.T) {
+	f := newFixture(t)
+	stub, report := stubFTL(t)
+	f.a.ftl = stub
+	f.create()
+	release := hold(f)
+	p := f.command(testConfig{LockWait: time.Minute}, "start").start(t)
+	t.Cleanup(func() { killAll(filepath.Dir(stub)); killAll(f.a.dir) })
+	until(t, "prepare to be running", 30*time.Second, func() bool { return len(processes(f.a.dir)) >= 2 })
+	if err := p.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	release()
+	until(t, "FTL to start despite the SIGHUP", 30*time.Second, func() bool {
+		_, err := os.Stat(report)
+		return err == nil
+	})
+}
+
 // What FTL gets: the full path as argv[0], the environment as it was given, default signals, no descriptors, the
 // limits of the start and the first run as its child.
 func TestStartHandsFTLACleanProcess(t *testing.T) {
@@ -173,11 +225,11 @@ func TestStartHandsFTLACleanProcess(t *testing.T) {
 	blockSignal(t, syscall.SIGUSR2)
 	p := f.command(testConfig{}, "start")
 	trace := filepath.Join(t.TempDir(), "trace")
-	// The shell leaves SIGHUP ignored, as nohup would; strace records the exec as the kernel got it.
+	// The shell leaves signals ignored: SIGHUP as nohup would, SIGTERM, and SIGTTOU, which Go leaves alone. strace records the exec as the kernel got it.
 	given := p.cmd.Env
 	inner := append([]string{p.cmd.Path}, p.cmd.Args[1:]...)
 	p.cmd.Path = "/bin/sh"
-	p.cmd.Args = append([]string{"sh", "-c", `trap "" HUP; ulimit -S -n 777; exec "$@"`, "sh",
+	p.cmd.Args = append([]string{"sh", "-c", `trap "" HUP TERM TTOU; ulimit -S -n 777; exec "$@"`, "sh",
 		"/usr/bin/strace", "-f", "-qq", "-s", "4096", "-e", "trace=execve", "-e", "signal=none", "-o", trace}, inner...)
 	p.start(t)
 	t.Cleanup(func() { killAll(filepath.Dir(stub)); killAll(f.a.dir) })
