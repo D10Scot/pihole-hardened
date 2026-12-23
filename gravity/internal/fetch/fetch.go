@@ -52,7 +52,8 @@ type Client struct {
 }
 
 // New checks the configuration and builds a Client. It also silences the global
-// logger for the whole process.
+// logger for the whole process, and the program must not call slog.SetDefault or
+// log.SetOutput afterwards, because either would undo the silencing.
 func New(cfg Config) (*Client, error) {
 	if cfg.Policy == nil {
 		return nil, errors.New("fetch: no address policy")
@@ -391,10 +392,6 @@ func (c *Client) connect(ctx context.Context, st *state, resolver Resolver, addr
 			return nil, errResolve
 		}
 	}
-	type target struct {
-		address netip.Addr
-		class   Class
-	}
 	var targets []target
 	for _, a := range candidates {
 		class := c.policy(a)
@@ -413,6 +410,8 @@ func (c *Client) connect(ctx context.Context, st *state, resolver Resolver, addr
 			targets = append(targets, target{a, class})
 		}
 	}
+
+	targets = interleave(targets)
 
 	// One budget for all the addresses, shared out so that dead ones at the
 	// front cannot use it up, but never so thinly that a slow one cannot answer.
@@ -435,6 +434,42 @@ func (c *Client) connect(ctx context.Context, st *state, resolver Resolver, addr
 		}
 	}
 	return nil, lastErr
+}
+
+// target is an address the policy has allowed.
+type target struct {
+	address netip.Addr
+	class   Class
+}
+
+// interleave alternates the address families, starting with the resolver's first
+// choice and keeping its order within each. A host can have more dead addresses
+// of one family than the connect budget has turns for, and the other family must
+// not have to wait behind them.
+func interleave(targets []target) []target {
+	if len(targets) == 0 {
+		return targets
+	}
+	// A mapped address is IPv4 on the wire.
+	v4 := func(t target) bool { return t.address.Unmap().Is4() }
+	var first, second []target
+	for _, t := range targets {
+		if v4(t) == v4(targets[0]) {
+			first = append(first, t)
+		} else {
+			second = append(second, t)
+		}
+	}
+	out := make([]target, 0, len(targets))
+	for i := range max(len(first), len(second)) {
+		if i < len(first) {
+			out = append(out, first[i])
+		}
+		if i < len(second) {
+			out = append(out, second[i])
+		}
+	}
+	return out
 }
 
 // transportFailure replaces the library's error, which may quote the URL or

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +75,7 @@ func fetchFromTalkers(t *testing.T) {
 	}
 }
 
-func TestServerSpeakingFirstIsNeverLogged(t *testing.T) {
+func TestServerSpeaksFirst(t *testing.T) {
 	const child = "GRAVITY_TEST_SPEAK_FIRST"
 	if os.Getenv(child) != "" {
 		// A fresh process, with the global logger still on stderr.
@@ -93,7 +95,7 @@ func TestServerSpeakingFirstIsNeverLogged(t *testing.T) {
 		}
 	})
 	t.Run("stderr", func(t *testing.T) {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestServerSpeakingFirstIsNeverLogged$", "-test.count=1")
+		cmd := exec.Command(os.Args[0], "-test.run=^TestServerSpeaksFirst$", "-test.count=1")
 		cmd.Env = append(os.Environ(), child+"=1")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -154,12 +156,89 @@ func TestConnectShareHasAFloor(t *testing.T) {
 	var given []time.Duration
 	cfg := e.config()
 	cfg.FallbackResolver = nil
-	cfg.Limits = Limits{ConnectTimeout: time.Second, MinConnectShare: 400 * time.Millisecond}
+	// Three attempts of 1 s, 1 s and what is left: half a second of slack.
+	cfg.Limits = Limits{ConnectTimeout: 2500 * time.Millisecond, MinConnectShare: time.Second}
 	blackHoles(e, &cfg, &given)
 	c, _ := New(cfg)
 	get(c, "https://lists.example/")
-	if len(given) != 3 || given[0] < 350*time.Millisecond || given[1] < 350*time.Millisecond {
-		t.Errorf("attempts were given %v, want at least 400ms each until the second is used up", given)
+	if len(given) != 3 || given[0] < 900*time.Millisecond || given[1] < 900*time.Millisecond {
+		t.Errorf("attempts were given %v, want at least 1s each until the budget is used up", given)
+	}
+}
+
+func TestDeadIPv6DoesNotHideIPv4(t *testing.T) {
+	e := newEnv(t)
+	e.serve(pubA, body("a.example\n"))
+	var addresses []string
+	for i := range 8 {
+		addresses = append(addresses, fmt.Sprintf("2606:4700::%d", i+1))
+	}
+	e.system.set("lists.example", append(addresses, pubA)...)
+	var given []time.Duration
+	cfg := e.config()
+	cfg.FallbackResolver = nil
+	// The budget has room for three attempts, far fewer than the dead ones.
+	cfg.Limits = Limits{ConnectTimeout: 2500 * time.Millisecond, MinConnectShare: time.Second}
+	blackHoles(e, &cfg, &given)
+	c, _ := New(cfg)
+	if _, _, err := get(c, "https://lists.example/"); err != nil {
+		t.Errorf("eight dead IPv6 addresses kept the live IPv4 one from being tried: %v after %d attempts", err, len(given))
+	}
+}
+
+func dialOrder(e *env) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []string
+	for _, a := range e.dialled {
+		out = append(out, a.Addr().String())
+	}
+	return strings.Join(out, " ")
+}
+
+func TestAddressFamiliesAlternate(t *testing.T) {
+	const a, b, c = "2606:4700::a", "2606:4700::b", "2606:4700::c"
+	const x, y, z = "8.8.8.1", "8.8.8.2", "8.8.8.3"
+	for name, tc := range map[string]struct{ answer, want []string }{
+		"IPv6 first":         {[]string{a, b, c, x}, []string{a, x, b, c}},
+		"IPv4 first":         {[]string{x, y, a, b}, []string{x, a, y, b}},
+		"IPv4 only":          {[]string{x, y, z}, []string{x, y, z}},
+		"IPv6 only":          {[]string{c, a, b}, []string{c, a, b}},
+		"mapped first":       {[]string{"::ffff:" + x, "::ffff:" + y, a}, []string{"::ffff:" + x, a, "::ffff:" + y}},
+		"mapped is IPv4":     {[]string{a, b, "::ffff:" + x}, []string{a, "::ffff:" + x, b}},
+		"mapped beside IPv4": {[]string{x, "::ffff:" + y, a}, []string{x, a, "::ffff:" + y}},
+		"refused left out":   {[]string{"::1", x, "127.0.0.1", a, "fe80::1", y}, []string{x, a, y}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.system.set("lists.example", tc.answer...)
+			get(e.client(func(cfg *Config) { cfg.FallbackResolver = nil }), "https://lists.example/")
+			if got, want := dialOrder(e), strings.Join(tc.want, " "); got != want {
+				t.Errorf("dialled %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestMixedAnswerAfterPublicHop(t *testing.T) {
+	const v6 = "2606:4700::a"
+	for name, answer := range map[string][]string{
+		"private first": {privA, v6, "fd12::1", privB, pubB},
+		"private IPv6":  {"fd12::1", pubB, "fd12::2", v6, privA},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.serve(pubA, to("https://mixed.example/"))
+			e.system.set("mixed.example", answer...)
+			_, _, err := get(e.client(func(cfg *Config) { cfg.FallbackResolver = nil }), "https://lists.example/")
+			got := strings.Fields(dialOrder(e))
+			slices.Sort(got)
+			want := []string{v6, pubA, pubB}
+			slices.Sort(want)
+			if err == nil || !slices.Equal(got, want) {
+				t.Errorf("after a public hop, dialled %v, want only %v (error %v)", got, want, err)
+			}
+		})
 	}
 }
 
