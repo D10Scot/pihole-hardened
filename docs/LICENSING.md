@@ -5,8 +5,8 @@ Recorded 2026-11-30, re-checked 2026-12-22, from the upstream trees at the pinne
 | Component | Licence | Obligation | How it is met |
 | --- | --- | --- | --- |
 | pi-hole/FTL (daemon, API, webserver) | EUPL-1.2 | Keep the licence text and notices; make the source available; distribute modifications of the Work under EUPL | `/usr/share/doc/pihole/licenses/FTL-EUPL-1.2.txt`. Source: this repository's `Dockerfile` pins `pi-hole/FTL` at `APP_COMMIT` (public) and builds it unmodified. |
-| pi-hole/web | EUPL-1.2 | Same | `web-EUPL-1.2.txt`; pinned at `WEB_COMMIT`; copied unmodified except the two vendored DataTables files (next rows). |
-| Vendored web assets (`web/vendor`) | various (MIT mostly) | Keep each notice | `web-vendor-LICENSE.txt` is AdminLTE's MIT text only; the other libraries' notices travel in their in-file headers, which ship unmodified; the files are shipped in place under `/var/www/html/admin/vendor`. |
+| pi-hole/web | EUPL-1.2 | Same | `web-EUPL-1.2.txt`; pinned at `WEB_COMMIT`; copied unmodified except the two vendored DataTables files (see the DataTables row below). |
+| Vendored web assets (`web/vendor`) | various (MIT mostly) | Keep each notice | `web-vendor-LICENSE.txt` is AdminLTE's MIT text only; the other libraries' notices travel in their in-file headers, which ship unmodified (DataTables has its own row below); the files are shipped in place under `/var/www/html/admin/vendor`. |
 | DataTables 1.13.11 core and Bootstrap 3 integration (replaces upstream's vendored 1.10.21) | MIT | Copyright and permission notice | `datatables.net-MIT.txt` and `datatables.net-bs-MIT.txt` in `/usr/share/doc/pihole/licenses/`; the JavaScript header comments are kept. Source: `vendor-overrides/datatables/`. |
 | dnsmasq fork `pi-hole-v2.93+73` (in FTL) | GPL-2.0 or GPL-3.0 | Source offer, licence text | `dnsmasq-GPL-3.0.txt`; the source is the FTL tree at `APP_COMMIT`. |
 | sqlite, Lua, civetweb, cJSON, miniz, tre-regex, tomlc17, inspect.lua (in FTL) | public domain, MIT, BSD-style | Keep the notice | Notices cut from the sources by `scripts/collect-notices.sh` into `/usr/share/doc/pihole/licenses/`; versions in `components.txt`. |

@@ -31,10 +31,16 @@ be watched by hand.
 
 ## Visible differences
 
-Observed in a browser against upstream's files: the scripts behaved the same, but the 1.13.11 stylesheet, which the Pi-hole
-themes were not written for, looks different. Selected rows are solid blue with white text instead of the theme's selection
-colour, the theme's zebra striping is replaced by a very faint overlay, the sort arrows are a different shape and fainter, and
-the "Processing..." text is an animated row of dots.
+Observed in a browser against upstream's files. Table contents, sorting, searching, paging, selection and saved state behaved
+the same where they were exercised, but the tables look different, because the Pi-hole themes were not written for 1.13:
+
+- Selected rows are solid blue with white text instead of the theme's selection colour (in the `lcars` theme only some rows
+  turn blue; the text is white).
+- The theme's zebra striping is replaced by a very faint overlay.
+- The sort arrows have a different shape, and on unsorted columns are fainter.
+- A sorted column header now carries the `sorting` class as well as `sorting_asc`/`sorting_desc`, so theme rules for unsorted
+  headers also reach it.
+- The "Processing..." text is replaced by an animated row of dots.
 
 ## When to delete this
 
