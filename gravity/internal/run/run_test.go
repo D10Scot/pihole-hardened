@@ -399,7 +399,7 @@ func TestUnchangedUpdatedAndImportedStatus(t *testing.T) {
 	w.copyOf(1, "old1.example\n", "h1")
 	w.copyOf(2, "old2.example\n", "same")
 	w.copyOf(3, "old3.example\n", "h3")
-	w.results["a:304"] = fetch.Result{Status: fetch.NotModified, Private: true}
+	w.results["a:304"] = fetch.Result{Status: fetch.NotModified}
 	w.results["b:same"] = fetch.Result{SHA256: "same"}
 	if _, err := w.update(); err != nil {
 		t.Fatal(err)

@@ -80,7 +80,7 @@ func (u *update) download(ctx, downloads context.Context, l gravdb.List, have ca
 	case fetchErr != nil:
 		u.out.Line("  [✗] Status: %v", fetchErr)
 	case res.Status == fetch.NotModified && have.ok:
-		return u.unchanged(ctx, l, have, res.Private)
+		return u.unchanged(ctx, l, have)
 	case res.Status != fetch.Modified:
 		u.out.Line("  [✗] Status: unexpected answer from the server")
 	case closeErr != nil:
@@ -91,7 +91,7 @@ func (u *update) download(ctx, downloads context.Context, l gravdb.List, have ca
 	return u.fallBack(ctx, l, have)
 }
 
-func (u *update) unchanged(ctx context.Context, l gravdb.List, have cached, private bool) error {
+func (u *update) unchanged(ctx context.Context, l gravdb.List, have cached) error {
 	u.out.Line("  [✓] Status: No changes detected")
 	if _, ok, err := u.check(ctx, l, have.Path); err != nil || !ok {
 		if err != nil {
@@ -100,7 +100,14 @@ func (u *update) unchanged(ctx context.Context, l gravdb.List, have cached, priv
 		return u.nothing(ctx, l)
 	}
 	u.report.Downloaded++
-	return u.parse(ctx, l, have.Path, gravdb.StatusUnchanged, private)
+	return u.parseCopy(ctx, l, have.Path, gravdb.StatusUnchanged)
+}
+
+// parseCopy parses content that this response did not bring. Where a copy came from is not recorded: it may have been
+// downloaded from an address on the local network, whatever the name leads to today. Calling it private stops the
+// parser from echoing the lines it rejects, which would show what is there.
+func (u *update) parseCopy(ctx context.Context, l gravdb.List, file string, status gravdb.Status) error {
+	return u.parse(ctx, l, file, status, true)
 }
 
 // check runs the parser over a file without the database. A file that fails is not used; only the run being stopped
@@ -172,9 +179,7 @@ func (u *update) fallBack(ctx context.Context, l gravdb.List, have cached) error
 func (u *update) useCopy(ctx context.Context, l gravdb.List, file string) error {
 	u.out.Line("  [✗] List download failed: using previously cached list")
 	u.report.Cached++
-	// Where the copy came from is not recorded. Calling it private stops the parser from echoing lines it rejects,
-	// which for a list on the local network would show what is there.
-	return u.parse(ctx, l, file, gravdb.StatusCached, true)
+	return u.parseCopy(ctx, l, file, gravdb.StatusCached)
 }
 
 func (u *update) nothing(ctx context.Context, l gravdb.List) error {
