@@ -325,8 +325,8 @@ func liveChecks(base string, t *testing.T) (func(*testing.T, string) any, func(*
 		if got := mustSQL(t, d.Path(), "PRAGMA integrity_check;"); got != "ok" {
 			t.Errorf("after recovery: %s", got)
 		}
-		if got := mustSQL(t, d.Path(), liveDomains); got != "old.example" && !strings.HasPrefix(got, "new.example") &&
-			!(got == "" && mustSQL(t, d.Path(), "SELECT value FROM info WHERE property='version';") != "") {
+		// Never empty: that would be blocking switched off.
+		if got := mustSQL(t, d.Path(), liveDomains); got != "old.example" && !strings.HasPrefix(got, "new.example") {
 			t.Errorf("neither the old nor the new domains: %q", got)
 		}
 		if _, _, err := updateLocked(d, lock, listContent); err != nil {
