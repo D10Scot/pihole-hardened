@@ -1,0 +1,12 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>D10Scot/hardened-images//renovate/image#v0.3.0"],
+  "packageRules": [
+    {
+      "description": "Upstream pi-hole releases are unsigned: FTL, web and core bumps never automerge (tightens the preset).",
+      "matchDepNames": ["pi-hole/FTL", "pi-hole/web", "pi-hole/pi-hole"],
+      "automerge": false,
+      "addLabels": ["needs-review"]
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+name: rescan
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  rescan:
+    permissions:
+      contents: read
+      packages: read
+      issues: write
+    uses: D10Scot/hardened-images/.github/workflows/rescan-image.yml@d51fee34dd3a6a018070d9a54e611533af68d0ba  # v0.3.0
+    with: { image: pihole }
