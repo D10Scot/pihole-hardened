@@ -12,7 +12,7 @@ ARG CORE_COMMIT=f961c0b318cbfdb2e3e628e2f60c35952a915968
 # Build stage: DHI Alpine 3.24 dev image (apk repo https://dhi.io/apk/alpine/v3.24/main, DHI signing keys). Everything FTL links
 # statically (gmp, nettle, idn2, unistring, mbedtls, musl) comes from that signed repo, instead of the unhashed tarballs
 # upstream's ftl-build image downloads.
-FROM dhi.io/alpine-base:3.24-dev@sha256:365f091b7e35dbbb30e9c4c4c88a19994ad1d35a6235442053bb765aa343d5a7 AS build
+FROM dhi.io/alpine-base:3.24-dev@sha256:997640aa063978bb275e6343b4b1c5bf6bb50a74abdc4cd3f2201c0588bc13db AS build
 ARG APP_VERSION
 ARG APP_COMMIT
 ARG WEB_VERSION
